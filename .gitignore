@@ -1,0 +1,19 @@
+# Environment / secrets
+.env
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Django
+/staticfiles/
+/media/
+*.log
+
+# Tooling
+.idea/
+.vscode/
+.DS_Store

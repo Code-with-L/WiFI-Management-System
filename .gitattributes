@@ -1,0 +1,9 @@
+# Normalize text files to LF in the repository *and* in every checkout.
+#
+# This matters: with core.autocrlf=true (the Windows default) a fresh clone
+# would rewrite entrypoint.sh with CRLF endings, and the container's `sh` would
+# choke on the stray carriage returns.
+* text=auto eol=lf
+
+# Windows-only launchers, if any are added later.
+*.bat text eol=crlf

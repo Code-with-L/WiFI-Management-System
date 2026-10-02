@@ -1,0 +1,133 @@
+{% extends "admin/base_site.html" %}
+
+{% block title %}Dashboard{% endblock %}
+
+{% block breadcrumbs %}
+  <div class="breadcrumbs">
+    <a href="{% url 'admin:index' %}">Home</a>
+    &rsaquo; Dashboard
+  </div>
+{% endblock %}
+
+{% block content %}
+  <style>
+    /* Small layout helpers; the admin base sheet handles everything else. */
+    .stats { display: flex; flex-wrap: wrap; gap: 16px; margin: 0 0 20px; padding: 0; list-style: none; }
+    .stats li {
+      flex: 1 1 180px; background: #fff; border: 1px solid #e0e0e0;
+      border-radius: 4px; padding: 12px 16px;
+    }
+    .stats .label { color: #666; font-size: 11px; text-transform: uppercase; letter-spacing: .5px; }
+    .stats .value { font-size: 22px; font-weight: 600; margin-top: 4px; }
+    .chart-wrap { background: #fff; border: 1px solid #e0e0e0; border-radius: 4px; padding: 16px; max-width: 1100px; }
+    table.status-table { background: #fff; border-collapse: collapse; min-width: 280px; }
+    table.status-table th, table.status-table td { padding: 6px 14px; text-align: left; }
+    table.status-table td.num { text-align: right; font-variant-numeric: tabular-nums; }
+  </style>
+
+  <h1>Dashboard</h1>
+  <p>Successful payments only. Generated at {{ generated_at|date:"Y-m-d H:i" }}.</p>
+
+  <ul class="stats">
+    <li>
+      <div class="label">Revenue today</div>
+      <div class="value">KES {{ revenue_today|floatformat:2 }}</div>
+    </li>
+    <li>
+      <div class="label">Revenue this week</div>
+      <div class="value">KES {{ revenue_week|floatformat:2 }}</div>
+    </li>
+    <li>
+      <div class="label">Revenue this month</div>
+      <div class="value">KES {{ revenue_month|floatformat:2 }}</div>
+    </li>
+    <li>
+      <div class="label">Active vouchers</div>
+      <div class="value">{{ vouchers.active }}</div>
+    </li>
+    <li>
+      <div class="label">Unused vouchers</div>
+      <div class="value">{{ vouchers.unused }}</div>
+    </li>
+  </ul>
+
+  <div class="chart-wrap">
+    <h2 style="margin-top:0;">Revenue &mdash; last 30 days</h2>
+    <canvas id="revenue-chart" height="110"></canvas>
+  </div>
+
+  <h2>Payments by status</h2>
+  <table class="status-table">
+    <thead>
+      <tr><th>Status</th><th>Count</th></tr>
+    </thead>
+    <tbody>
+      {% for status, total in payments_by_status_display %}
+        <tr>
+          <td>{{ status }}</td>
+          <td class="num">{{ total }}</td>
+        </tr>
+      {% endfor %}
+      <tr>
+        <td><strong>Vouchers (all statuses)</strong></td>
+        <td class="num"><strong>{{ vouchers.total }}</strong></td>
+      </tr>
+    </tbody>
+  </table>
+
+  {# Series is embedded as JSON so no values need HTML escaping by hand. #}
+  {{ revenue_series|json_script:"revenue-data" }}
+{% endblock %}
+
+{% block extrahead %}
+  {{ block.super }}
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+{% endblock %}
+
+{% block footer %}
+  {{ block.super }}
+  <script>
+    (function () {
+      const series = JSON.parse(document.getElementById("revenue-data").textContent);
+      const canvas = document.getElementById("revenue-chart");
+      if (!canvas || typeof Chart === "undefined") {
+        return;
+      }
+
+      new Chart(canvas, {
+        type: "bar",
+        data: {
+          labels: series.map((point) => point.label),
+          datasets: [
+            {
+              label: "Revenue (KES)",
+              data: series.map((point) => point.total),
+              backgroundColor: "rgba(60, 130, 200, 0.75)",
+              borderColor: "rgba(40, 100, 160, 1)",
+              borderWidth: 1,
+            },
+          ],
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          scales: {
+            y: {
+              beginAtZero: true,
+              title: { display: true, text: "KES" },
+              ticks: { precision: 0 },
+            },
+            x: { title: { display: true, text: "Date" } },
+          },
+          plugins: {
+            tooltip: {
+              callbacks: {
+                label: (ctx) => " KES " + ctx.parsed.y.toLocaleString("en-KE"),
+              },
+            },
+          },
+        },
+      });
+    })();
+  </script>
+{% endblock %}

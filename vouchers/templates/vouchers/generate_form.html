@@ -1,0 +1,34 @@
+{% extends "admin/base_site.html" %}
+
+{% block title %}Generate vouchers in bulk{% endblock %}
+
+{% block content %}
+  <h1>Generate vouchers in bulk</h1>
+
+  <p>
+    Creates a batch of unused voucher codes for the selected package.
+    All vouchers in the run share a batch ID so the whole batch can be
+    filtered, printed or revoked at once.
+  </p>
+
+  <form method="post">
+    {% csrf_token %}
+    <fieldset class="module aligned">
+      {% for field in form %}
+        <div class="form-row">
+          {{ field.errors }}
+          {{ field.label_tag }}
+          {{ field }}
+          {% if field.help_text %}
+            <p class="help">{{ field.help_text }}</p>
+          {% endif %}
+        </div>
+      {% endfor %}
+    </fieldset>
+
+    <div class="submit-row">
+      <input type="submit" value="Generate vouchers">
+      <a href="{% url 'admin:vouchers_voucher_changelist' %}" class="button cancel-link">Cancel</a>
+    </div>
+  </form>
+{% endblock %}
