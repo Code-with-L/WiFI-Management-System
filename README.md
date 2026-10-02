@@ -273,9 +273,16 @@ Notes:
   reused from the top-level `env`, because GitHub does not expose the `env`
   context to service definitions. If you change one, change both.
 
-To require CI to pass before merging, enable branch protection on `main` in
-**Settings → Branches → Branch protection rules** and require the `Checks`
-status check.
+To require CI to pass before merging, add a **required status check** on `main`
+under **Settings → Branches → Branch protection rules** (or a repository
+ruleset). Require `Lint`, `Checks and tests` and `Docker image builds`.
+
+> **Not available on this plan.** Branch protection and repository rulesets for
+> a *private* repository require GitHub Pro or higher. On a free account GitHub
+> returns `403 Upgrade to GitHub Pro or make this repository public`, so CI here
+> is advisory: check the run result on the Actions tab before merging. Upgrade
+> the plan or use the public-visibility route if you need server-side
+> enforcement.
 
 ## Tests
 
