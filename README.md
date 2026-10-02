@@ -215,6 +215,68 @@ Check the production posture with:
 docker compose exec web python manage.py check --deploy
 ```
 
+## Dependencies
+
+Every version is pinned exactly, so a rebuild months from now produces the same
+image.
+
+### Runtime — `requirements.txt`
+
+| Package | Version | Why it is needed |
+| --- | --- | --- |
+| `Django` | 5.2.17 | The framework: ORM, migrations, admin, auth, templates, settings |
+| `psycopg[binary]` | 3.3.6 | PostgreSQL driver. The `binary` extra ships prebuilt libpq, so the image needs no compiler or `libpq-dev` build chain |
+| `redis` | 8.1.0 | Client library used by Django's Redis cache backend, which backs sessions and caching |
+| `gunicorn` | 23.0.0 | WSGI server. Django's built-in server is single-threaded and unsuitable for production |
+| `whitenoise` | 6.12.0 | Serves collected static files (admin CSS/JS) straight from gunicorn, so no separate web server or CDN is needed to get started |
+
+### Development — `requirements-dev.txt`
+
+| Package | Version | Why it is needed |
+| --- | --- | --- |
+| `pyflakes` | 4.0.1 | Flags unused imports and undefined names. Runs in CI, needs no configuration |
+
+The dev requirements are kept in a separate file so the production image only
+ever contains what it needs to serve requests.
+
+### Deliberately absent
+
+- **Celery / a task queue.** Nothing needs background processing yet. Expiry
+  sweeping will need one; voucher generation does not.
+- **Django REST Framework.** There is no public API. The admin site and the
+  dashboard are the only interfaces so far.
+- **A CSS framework.** The dashboard reuses the admin's own stylesheet.
+- **Model factories or mocking libraries.** Tests build model instances
+  directly, which keeps them readable at this size.
+
+## Continuous integration
+
+`.github/workflows/ci.yml` runs on every push to `main`, every pull request, and
+on demand from the Actions tab. Three independent jobs:
+
+| Job | What it does |
+| --- | --- |
+| `lint` | `pyflakes` over the whole tree — catches unused imports and undefined names |
+| `test` | Starts a PostgreSQL 16 and a Redis 7 service, then runs `manage.py check`, `makemigrations --check` (fails if a model change has no migration) and the full test suite |
+| `docker-build` | Builds the web image without pushing it, catching a broken Dockerfile or an unpinned dependency |
+
+Notes:
+
+- CI runs with `DJANGO_DEBUG=False`, so the settings exercised there match
+  production rather than local development.
+- The `DJANGO_SECRET_KEY` and `POSTGRES_PASSWORD` in the workflow file are
+  throwaway values that exist only inside the ephemeral runner. Real secrets are
+  never committed.
+- A new push to a branch cancels the run already in progress for that branch.
+- The workflow requests `contents: read` only.
+- The PostgreSQL service credentials are repeated inside the job rather than
+  reused from the top-level `env`, because GitHub does not expose the `env`
+  context to service definitions. If you change one, change both.
+
+To require CI to pass before merging, enable branch protection on `main` in
+**Settings → Branches → Branch protection rules** and require the `Checks`
+status check.
+
 ## Tests
 
 ```bash
@@ -260,8 +322,11 @@ Not implemented yet — deliberately, with no placeholder code:
 ├── sessions_log/             SessionLog model and admin
 ├── dashboard/                staff dashboard: views, reporting queries, template
 ├── hotspot/                  Django project: settings, urls, wsgi/asgi
+├── .github/workflows/ci.yml  lint, checks + tests, docker build
 ├── Dockerfile                web image, runs as a non-root user
 ├── docker-compose.yml        web + db + redis with healthchecks
+├── requirements.txt          pinned runtime dependencies
+├── requirements-dev.txt      pinned development-only tooling
 └── entrypoint.sh             migrate -> collectstatic -> gunicorn
 ```
 
