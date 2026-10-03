@@ -48,4 +48,23 @@ for file in "$SQL" "$CLIENTS"; do
     fi
 done
 
+# Optional extra client so `manage.py check_radius_accounting` can send packets
+# from another container on the Compose network. Any request from an address
+# FreeRADIUS does not know is dropped with "unknown client", so this is what
+# makes the check possible from the web container.
+#
+# Leave RADIUS_CHECK_CLIENT_NET unset in production: only the router should be
+# able to submit accounting.
+if [ -n "${RADIUS_CHECK_CLIENT_NET:-}" ]; then
+    cat >> "$CLIENTS" <<EOF
+
+client accounting-check {
+    ipv4addr  = ${RADIUS_CHECK_CLIENT_NET}
+    secret    = ${RADIUS_LOCAL_TEST_SECRET}
+    shortname = accounting-check
+    require_message_authenticator = no
+}
+EOF
+fi
+
 exec freeradius -f -l stdout

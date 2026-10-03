@@ -18,6 +18,9 @@ services:
       RADIUS_SHARED_SECRET: ${RADIUS_SHARED_SECRET}
       RADIUS_CLIENT_NET: ${RADIUS_CLIENT_NET:-10.66.0.2/32}
       RADIUS_LOCAL_TEST_SECRET: ${RADIUS_LOCAL_TEST_SECRET}
+      # Extra trusted client for `manage.py check_radius_accounting`. Leave empty
+      # in production so only the router may submit accounting.
+      RADIUS_CHECK_CLIENT_NET: ${RADIUS_CHECK_CLIENT_NET:-}
     ports:
       # Bound to the WireGuard address ONLY - never 0.0.0.0.
       - "${RADIUS_WG_BIND_IP:-10.66.0.1}:1812:1812/udp"

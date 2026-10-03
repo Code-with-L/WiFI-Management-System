@@ -2,11 +2,10 @@
 # Point the stock sql module at our PostgreSQL database and the dynamic views.
 #
 # The stock mods-available/sql is PATCHED rather than replaced: it contains
-# definitions (notably the accounting `reference` expression) whose expansion
-# FreeRADIUS performs at parse time. Hand-writing a replacement drops those and
-# the daemon then refuses to start with errors like
+# definitions (notably the accounting `reference` expression and group_attribute)
+# whose expansion FreeRADIUS performs while parsing. Hand-writing a replacement
+# drops those and the daemon then fails to start with errors like
 #   Reference "${group_attribute}" not found
-#   %{tolower:type....query}  ^ Unknown module
 #
 # Run once at image build. Idempotent: a second run finds nothing to change.
 set -e
@@ -57,23 +56,27 @@ if [ "$before" = "$(cat "$SQL")" ]; then
     echo "patch-sql: no changes (already applied?)"
 fi
 
-# 7. Remove the accounting query-selection expression.
+# 7. Keep the accounting query-selection expression intact.
 #
-#    The stock accounting section picks a query file by name:
+#    The accounting section selects its query by name:
 #        reference = "%{tolower:type.%{%{Acct-Status-Type}:-%{Request-Processing-Stage}}.query}"
-#    No `type.*.query` files ship in this distribution, and FreeRADIUS 3.2.x
-#    cannot expand the expression at parse time. With the sql module enabled it
-#    refuses to start with:
-#        queries.conf[285]: %{tolower:type....query}
-#        queries.conf[285]:   ^ Unknown module
-#    (The stock image hides this because it ships with the sql module *disabled*.)
-#    Dropping the line makes radiusd fall back to the default accounting
-#    queries, which is what a single-database hotspot wants.
+#    The matching queries live in the same file as a `type { start {...} }`
+#    block, i.e. the config items `type.start.query`, `type.interim-update.query`,
+#    `type.stop.query` and the Accounting-On/Off equivalents.
+#
+#    Removing this line is what previously broke accounting. An empty `reference`
+#    makes rlm_sql expand the empty name, which yields a literal ".query", so it
+#    finds no configuration item and quietly discards every packet:
+#        sql: EXPAND .query
+#        sql:    --> .query
+#        sql: WARNING: No such configuration item .query
+#        [sql] = noop
+#    radiusd logs no error and answers Accounting-Response, so sessions look fine
+#    while nothing is ever written to radacct. Keep the expression.
 QUERIES=/etc/freeradius/mods-config/sql/main/postgresql/queries.conf
 if [ -f "$QUERIES" ]; then
-    sed -i '/reference = "%{tolower:/d' "$QUERIES"
-    if grep -q 'reference = "%{tolower:' "$QUERIES"; then
-        echo "patch-sql: could not remove the accounting reference" >&2
+    if ! grep -q 'reference[[:space:]]*=[[:space:]]*"%{tolower:' "$QUERIES"; then
+        echo "patch-sql: accounting reference is missing; accounting would silently no-op" >&2
         exit 1
     fi
 fi
