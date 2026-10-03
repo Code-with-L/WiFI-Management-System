@@ -1,0 +1,60 @@
+# /etc/freeradius/sites-available/default  - hotspot site: PAP/CHAP, SQL, accounting.
+# inner-tunnel is intentionally NOT enabled: it exists only for EAP tunnels (PEAP/TTLS).
+server default {
+    listen {
+        type = auth
+        ipv4addr = *
+        port = 1812
+    }
+    listen {
+        type = acct
+        ipv4addr = *
+        port = 1813
+    }
+
+    authorize {
+        filter_username
+        preprocess
+        chap
+        sql                # check items (Cleartext-Password, Expiration, Simultaneous-Use) + reply items
+        expiration         # rejects after Expiration, also caps Session-Timeout
+        pap
+    }
+
+    authenticate {
+        Auth-Type PAP {
+            pap
+        }
+        Auth-Type CHAP {
+            chap
+        }
+    }
+
+    preacct {
+        preprocess
+        acct_unique        # builds Acct-Unique-Session-Id used as radacct.acctuniqueid
+    }
+
+    accounting {
+        sql
+    }
+
+    session {
+        sql                # Simultaneous-Use: counts open radacct rows
+    }
+
+    post-auth {
+        # radpostauth stores the attempted password; never keep it.
+        update request {
+            &User-Password := "<redacted>"
+        }
+        sql
+        Post-Auth-Type REJECT {
+            update request {
+                &User-Password := "<redacted>"
+            }
+            sql
+            attr_filter.access_reject
+        }
+    }
+}

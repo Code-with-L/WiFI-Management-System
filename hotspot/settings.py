@@ -78,6 +78,9 @@ INSTALLED_APPS = [
     "sessions_log",
     "dashboard",
     "portal",
+    # FreeRADIUS tables + sync. Placed last: its ready() hooks post_save on
+    # Voucher/Customer/Package and must not interfere with the apps above.
+    "radius.apps.RadiusConfig",
 ]
 
 MIDDLEWARE = [

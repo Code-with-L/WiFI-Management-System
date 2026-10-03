@@ -1,0 +1,34 @@
+# Merge into your docker-compose.yml (or: docker compose -f docker-compose.yml -f deploy/docker-compose.radius.yml up -d)
+# Assumes your Postgres service is called "db" and your Django service builds from the project root.
+services:
+  freeradius:
+    build:
+      context: ./deploy/freeradius
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_started
+    environment:
+      TZ: UTC
+      RADIUS_DB_HOST: db
+      RADIUS_DB_PORT: "5432"
+      RADIUS_DB_NAME: ${POSTGRES_DB}
+      RADIUS_DB_USER: ${RADIUS_DB_USER}
+      RADIUS_DB_PASSWORD: ${RADIUS_DB_PASSWORD}
+      RADIUS_SHARED_SECRET: ${RADIUS_SHARED_SECRET}
+      RADIUS_CLIENT_NET: ${RADIUS_CLIENT_NET:-10.66.0.2/32}
+      RADIUS_LOCAL_TEST_SECRET: ${RADIUS_LOCAL_TEST_SECRET}
+    ports:
+      # Bound to the WireGuard address ONLY - never 0.0.0.0.
+      - "${RADIUS_WG_BIND_IP:-10.66.0.1}:1812:1812/udp"
+      - "${RADIUS_WG_BIND_IP:-10.66.0.1}:1813:1813/udp"
+
+  radius-worker:
+    build: .            # same image/env_file as your Django "web" service
+    restart: unless-stopped
+    command: python manage.py ingest_radius_accounting --loop --interval 15 --with-expiry
+    depends_on:
+      - db
+    env_file: .env
+    environment:
+      RADIUS_SHARED_SECRET: ${RADIUS_SHARED_SECRET}
