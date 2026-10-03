@@ -1,5 +1,6 @@
 import secrets
 
+from django.conf import settings
 from django.core.validators import MinValueValidator
 from django.db import models
 
@@ -95,6 +96,32 @@ class Payment(TimeStampedModel):
             "Set when we could not fully verify the payment, e.g. an amount "
             "mismatch or a duplicate receipt. Alert on these."
         ),
+    )
+    alerted_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text=(
+            "When an operator was notified about needs_manual_review. Null means "
+            "nobody has been told yet, which is what the alert job looks for."
+        ),
+    )
+    resolved_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text="When staff marked this payment as reviewed.",
+    )
+    resolved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="resolved_payments",
+        help_text="Staff member who resolved the manual review.",
+    )
+    resolution_note = models.TextField(
+        blank=True,
+        default="",
+        help_text="Why the manual review was resolved. Required when resolving.",
     )
     voucher = models.OneToOneField(
         "vouchers.Voucher",

@@ -24,7 +24,13 @@ services:
   redis:
     image: redis:7-alpine
     restart: unless-stopped
-    # Pure cache: no persistence needed, which also keeps restarts instant.
+    # Database 0 is the cache and sessions; database 1 is the Celery broker.
+    #
+    # Persistence is off, which is right for the cache and acceptable for the
+    # broker here: a restart drops any task that was mid-flight, and every
+    # scheduled task is idempotent, runs under a Redis lock, and is re-sent by
+    # beat within a minute. Turn on `--appendonly yes` only if you would rather
+    # pay the disk writes to survive a restart with the queue intact.
     command: ["redis-server", "--save", "", "--appendonly", "no"]
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
@@ -57,6 +63,64 @@ services:
       interval: 30s
       timeout: 5s
       retries: 5
+      start_period: 20s
+
+  # Celery worker: runs the scheduled jobs. Same image and env as `web`.
+  worker:
+    build: .
+    restart: unless-stopped
+    command: celery -A hotspot worker -l info
+    env_file: .env
+    environment:
+      POSTGRES_HOST: db
+      REDIS_URL: redis://redis:6379/0
+      # Broker on a separate logical database so flushing the cache cannot
+      # discard queued tasks.
+      CELERY_BROKER_URL: redis://redis:6379/1
+      DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1,web
+    volumes:
+      - .:/app
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      # Asks this container's worker directly; a broker that is up but has no
+      # live worker still fails, which is the case worth catching.
+      test: ["CMD-SHELL", "celery -A hotspot inspect ping -d celery@$$(hostname) | grep -q pong"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+  # Celery beat: sends the schedule, which lives in the database and is editable
+  # at /admin/django_celery_beat/periodictask/.
+  beat:
+    build: .
+    restart: unless-stopped
+    command: celery -A hotspot beat -l info --scheduler django_celery_beat.schedulers:DatabaseScheduler
+    env_file: .env
+    environment:
+      POSTGRES_HOST: db
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis:6379/1
+      DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1,web
+    volumes:
+      - .:/app
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      # Beat registers no worker, so liveness is the only thing checkable here
+      # without waiting for a schedule to fire. The dashboard's heartbeat panel
+      # is what detects a beat that is alive but not sending.
+      test: ["CMD-SHELL", "grep -q beat /proc/1/cmdline"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
       start_period: 20s
 
 volumes:

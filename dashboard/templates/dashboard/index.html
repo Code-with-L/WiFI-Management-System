@@ -23,10 +23,91 @@
     table.status-table { background: #fff; border-collapse: collapse; min-width: 280px; }
     table.status-table th, table.status-table td { padding: 6px 14px; text-align: left; }
     table.status-table td.num { text-align: right; font-variant-numeric: tabular-nums; }
+    /* System health panel */
+    .health { background: #fff; border: 1px solid #e0e0e0; border-left: 4px solid #187a1f;
+              border-radius: 4px; padding: 16px; margin: 0 0 20px; max-width: 1100px; }
+    .health.bad { border-left-color: #b00; }
+    .health h2 { margin-top: 0; }
+    .health .badge { display: inline-block; border-radius: 3px; padding: 2px 8px;
+                     font-size: 11px; font-weight: 600; text-transform: uppercase; }
+    .health .badge.ok { background: #e3f5e6; color: #187a1f; }
+    .health .badge.bad { background: #fbe3e3; color: #b00; }
+    .health table { border-collapse: collapse; width: 100%; margin-top: 8px; }
+    .health th, .health td { padding: 4px 10px 4px 0; text-align: left; font-size: 13px; }
+    .health td.num { text-align: right; font-variant-numeric: tabular-nums; padding-right: 18px; }
+    .health td.ok { color: #187a1f; }
+    .health td.bad { color: #b00; font-weight: 600; }
+    .health .task-error { color: #b00; font-size: 12px; }
   </style>
 
   <h1>Dashboard</h1>
   <p>Successful payments only. Generated at {{ generated_at|date:"Y-m-d H:i" }}.</p>
+
+  {# System health: background jobs and anything queued waiting on a human. #}
+  <div class="health{% if not system_health.heartbeat_ok %} bad{% endif %}">
+    <h2 style="margin-top:0;">
+      System health
+      {% if system_health.heartbeat_ok %}
+        <span class="badge ok">Celery alive</span>
+      {% else %}
+        <span class="badge bad">Celery not responding</span>
+      {% endif %}
+    </h2>
+
+    {% if system_health.heartbeat %}
+      <p style="margin:0;">
+        Last heartbeat
+        <strong>{{ system_health.heartbeat|date:"Y-m-d H:i:s" }}</strong>
+        ({{ system_health.heartbeat_age_seconds|floatformat:0 }}s ago).
+        {% if not system_health.heartbeat_ok %}
+          The worker or beat has not run for over three minutes.
+        {% endif %}
+      </p>
+    {% else %}
+      <p style="margin:0;">
+        <span class="badge bad">No heartbeat recorded</span>
+        The worker has never reported in. Check that the worker and beat
+        containers are running.
+      </p>
+    {% endif %}
+
+    <table>
+      <thead>
+        <tr><th>Job</th><th>Last success</th><th>State</th></tr>
+      </thead>
+      <tbody>
+        {% for task in system_health.tasks %}
+          <tr>
+            <td>{{ task.label }}{% if task.last_error %}<div class="task-error">{{ task.last_error }}</div>{% endif %}</td>
+            <td>{% if task.last_success %}{{ task.last_success|date:"Y-m-d H:i:s" }}{% else %}never{% endif %}</td>
+            <td class="{% if task.stale %}bad{% else %}ok{% endif %}">
+              {% if task.stale %}stale{% else %}ok{% endif %}
+            </td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+
+    <table style="margin-top:14px;">
+      <thead>
+        <tr><th>Needs attention</th><th>Count</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><a href="{% url 'admin:payments_payment_changelist' %}?needs_manual_review__exact=1">Payments awaiting manual review</a></td>
+          <td class="num {% if system_health.needs_review %}bad{% else %}ok{% endif %}">{{ system_health.needs_review }}</td>
+        </tr>
+        <tr>
+          <td><a href="{% url 'admin:payments_payment_changelist' %}?status__exact=pending">Pending payments over 10 minutes</a></td>
+          <td class="num {% if system_health.stuck_pending %}bad{% else %}ok{% endif %}">{{ system_health.stuck_pending }}</td>
+        </tr>
+        <tr>
+          <td>Active RADIUS sessions</td>
+          <td class="num ok">{{ system_health.active_sessions }}</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
 
   <ul class="stats">
     <li>

@@ -78,6 +78,10 @@ INSTALLED_APPS = [
     "sessions_log",
     "dashboard",
     "portal",
+    # PeriodicTask/ClockedSchedule rows. Listed before `jobs` so the local app's
+    # data migration can write the default schedule.
+    "django_celery_beat",
+    "jobs.apps.JobsConfig",
     # FreeRADIUS tables + sync. Placed last: its ready() hooks post_save on
     # Voucher/Customer/Package and must not interfere with the apps above.
     "radius.apps.RadiusConfig",
@@ -152,6 +156,52 @@ SESSION_ENGINE = "django.contrib.sessions.backends.cache"
 SESSION_CACHE_ALIAS = "default"
 
 # ---------------------------------------------------------------------------
+# Celery - background jobs
+# ---------------------------------------------------------------------------
+# The broker lives on the same Redis but a different logical database, so a
+# FLUSHDB on the cache cannot discard queued tasks (and vice versa).
+CELERY_BROKER_URL = env("CELERY_BROKER_URL", REDIS_URL.rsplit("/", 1)[0] + "/1")
+
+# No task stores its return value, so the result backend is off by default.
+# Setting it (e.g. "django-db") is supported but pointless for these jobs.
+CELERY_RESULT_BACKEND = env("CELERY_RESULT_BACKEND", "") or None
+
+# django-celery-beat keeps PeriodicTask rows in the database, so the schedule is
+# editable in the admin and survives a restart.
+CELERY_BEAT_SCHEDULER = "django_celery_beat.schedulers:DatabaseScheduler"
+# Beat sleeps a full interval between ticks by default, which would make the
+# one-minute jobs drift. Keep the loop short so schedules fire on the minute.
+CELERY_BEAT_MAX_LOOP_INTERVAL = env_int("CELERY_BEAT_MAX_LOOP_INTERVAL", 5)
+
+# Timezone comes from Django, which is configured further down; it is set
+# explicitly here so Celery does not fall back to UTC when configured without
+# django.setup(). See CELERY_TIMEZONE below.
+CELERY_ENABLE_UTC = True
+
+# A task is acknowledged after it finishes, so a worker that dies mid-task
+# returns it to the queue. Every scheduled task here is idempotent, so this is
+# safe and it removes a class of silent data loss.
+CELERY_TASK_ACKS_LATE = True
+CELERY_TASK_REJECT_ON_WORKER_LOST = True
+# One message per worker at a time: these tasks are periodic sweeps, not a
+# throughput workload, and prefetching would just pile up duplicates.
+CELERY_WORKER_PREFETCH_MULTIPLIER = 1
+
+# Hard ceiling per task. reconcile_pending_payments makes outbound HTTP calls to
+# Safaricom, so it gets longer; the sweeps touch only the local database.
+CELERY_TASK_TIME_LIMIT = env_int("CELERY_TASK_TIME_LIMIT", 300)
+CELERY_TASK_SOFT_TIME_LIMIT = env_int("CELERY_TASK_SOFT_TIME_LIMIT", 240)
+
+CELERY_BROKER_CONNECTION_RETRY_ON_STARTUP = True
+CELERY_WORKER_SEND_TASK_EVENTS = False
+CELERY_TASK_DEFAULT_QUEUE = "default"
+
+# Operator alerting. Both channels are optional and independent; with neither set
+# the alert job logs a warning instead of sending anything.
+ALERT_EMAIL_TO = env("ALERT_EMAIL_TO", "")
+DEFAULT_FROM_EMAIL = env("DEFAULT_FROM_EMAIL", "hotspot@localhost")
+
+# ---------------------------------------------------------------------------
 # Auth
 # ---------------------------------------------------------------------------
 AUTH_PASSWORD_VALIDATORS = [
@@ -171,6 +221,10 @@ LANGUAGE_CODE = "en-us"
 TIME_ZONE = env("DJANGO_TIME_ZONE", "Africa/Nairobi")
 USE_I18N = True
 USE_TZ = True
+
+# Beat's own timezone. Must match TIME_ZONE or the "03:00" cleanup would run at
+# 06:00 East Africa time.
+CELERY_TIMEZONE = TIME_ZONE
 
 # ---------------------------------------------------------------------------
 # Static files — collected at container start, served by WhiteNoise

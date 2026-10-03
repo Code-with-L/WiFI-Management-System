@@ -5,3 +5,8 @@ redis==8.1.0
 gunicorn==23.0.0
 whitenoise==6.12.0
 requests==2.34.2
+
+# Background jobs. django-celery-beat stores the schedule in the database so it
+# is editable in the admin; celery runs the worker and the beat scheduler.
+celery==5.6.3
+django-celery-beat==2.9.0

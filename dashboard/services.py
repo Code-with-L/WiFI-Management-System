@@ -14,6 +14,21 @@ from vouchers.models import Voucher
 
 REVENUE_CHART_DAYS = 30
 
+# How long a job may go without a successful run before the panel shows it red.
+# The busiest schedule is every minute, so three missed minutes is generous.
+TASK_STALE_SECONDS = 180
+
+# Friendlier names than the Celery task paths, which are too long for a table.
+TASK_LABELS = {
+    "jobs.reconcile_pending_payments": "Payment reconcile",
+    "jobs.expire_vouchers": "Voucher expiry",
+    "jobs.ingest_radius_accounting": "Accounting ingest",
+    "jobs.close_stale_sessions": "Stale session close",
+    "jobs.cleanup": "Daily cleanup",
+    "jobs.alert_manual_review": "Manual review alerts",
+    "jobs.healthcheck_heartbeat": "Heartbeat",
+}
+
 
 def revenue_between(start):
     """Total value of successful payments created since `start` (a datetime)."""
@@ -116,6 +131,47 @@ def daily_revenue(days=REVENUE_CHART_DAYS, now=None):
     return series
 
 
+def system_health(now=None):
+    """Background-job and queue health for the dashboard panel.
+
+    Everything here is a count or a cached timestamp, so the whole panel costs a
+    handful of cheap queries and two cache reads. Nothing raises: a panel that
+    cannot describe a broken system is least useful exactly when it is needed.
+    """
+    from jobs import conf, status
+    from payments.models import Payment
+    from radius.models import Radacct
+
+    now = now or timezone.now()
+    heartbeat = status.read_heartbeat()
+    heartbeat_age = (now - heartbeat).total_seconds() if heartbeat else None
+
+    tasks = []
+    for name in status.SCHEDULED_TASKS:
+        last = status.last_success(name)
+        tasks.append({
+            "name": name.split(".")[-1],
+            "label": TASK_LABELS.get(name, name),
+            "last_success": last,
+            "last_error": status.last_error(name),
+            # No successful run, or nothing since the job should have run.
+            "stale": last is None or (now - last).total_seconds() > TASK_STALE_SECONDS,
+        })
+
+    stuck_cutoff = now - timedelta(seconds=conf.DASHBOARD_STUCK_PAYMENT_SECONDS)
+    return {
+        "heartbeat": heartbeat,
+        "heartbeat_age_seconds": heartbeat_age,
+        "heartbeat_ok": heartbeat is not None and heartbeat_age <= conf.HEARTBEAT_STALE_SECONDS,
+        "tasks": tasks,
+        "needs_review": Payment.objects.filter(needs_manual_review=True).count(),
+        "stuck_pending": Payment.objects.filter(
+            status=Payment.Status.PENDING, created_at__lt=stuck_cutoff,
+        ).count(),
+        "active_sessions": Radacct.objects.filter(acctstoptime__isnull=True).count(),
+    }
+
+
 def dashboard_context(now=None):
     """Everything the dashboard template needs."""
     now = now or timezone.now()
@@ -129,4 +185,5 @@ def dashboard_context(now=None):
         "payments_by_status": payments_by_value,
         "payments_by_status_display": payments_by_label,
         "revenue_series": daily_revenue(REVENUE_CHART_DAYS, now=now),
+        "system_health": system_health(now=now),
     }

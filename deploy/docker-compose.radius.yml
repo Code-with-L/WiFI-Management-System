@@ -27,6 +27,13 @@ services:
       - "${RADIUS_WG_BIND_IP:-10.66.0.1}:1813:1813/udp"
 
   radius-worker:
+    # Superseded by the Celery `worker` service, which runs the same ingest and
+    # expiry sweeps on a schedule. Left here behind a profile so it is not
+    # started by default: running both means the same sweep executes twice and
+    # duplicate disconnect packets go out. Enable deliberately:
+    #   docker compose -f docker-compose.yml -f deploy/docker-compose.radius.yml \
+    #     --profile legacy-poller up -d
+    profiles: ["legacy-poller"]
     build: .            # same image/env_file as your Django "web" service
     restart: unless-stopped
     command: python manage.py ingest_radius_accounting --loop --interval 15 --with-expiry

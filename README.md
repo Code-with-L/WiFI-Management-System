@@ -277,8 +277,9 @@ Safaricom retries callbacks, and sometimes none arrive at all. Both are handled:
 docker compose exec web python manage.py reconcile_pending_payments
 ```
 
-Run it every 1–2 minutes from cron or a scheduler. Celery is deliberately not
-wired up yet; the management command is the supported path.
+It runs automatically every minute from the Celery worker (see
+[Background jobs](#background-jobs)). The management command above is still the
+supported way to run it once by hand.
 
 ### Guard rails
 
@@ -425,13 +426,120 @@ ever contains what it needs to serve requests.
 
 ### Deliberately absent
 
-- **Celery / a task queue.** Nothing needs background processing yet. Expiry
-  sweeping will need one; voucher generation does not.
 - **Django REST Framework.** There is no public API. The admin site and the
   dashboard are the only interfaces so far.
 - **A CSS framework.** The dashboard reuses the admin's own stylesheet.
 - **Model factories or mocking libraries.** Tests build model instances
   directly, which keeps them readable at this size.
+
+## Background jobs
+
+Scheduled work runs on Celery with the broker on Redis and the schedule stored in
+the database by `django-celery-beat`, so it is editable in the admin and survives
+a restart.
+
+### Running the worker and beat
+
+Both are ordinary Compose services built from the same image as `web`:
+
+```bash
+docker compose up -d worker beat
+docker compose logs -f worker
+docker compose logs -f beat
+```
+
+Outside Compose:
+
+```bash
+celery -A hotspot worker -l info
+celery -A hotspot beat -l info --scheduler django_celery_beat.schedulers:DatabaseScheduler
+```
+
+A single-process alternative, with no worker or beat at all:
+
+```bash
+CELERY_TASK_ALWAYS_EAGER=True python manage.py runserver
+```
+
+### The schedule
+
+| Job | Schedule | What it does |
+| --- | --- | --- |
+| `jobs.reconcile_pending_payments` | every minute | STK Query for pending payments older than 2 minutes |
+| `jobs.expire_vouchers` | every minute | Expire vouchers past `expires_at`, drop their RADIUS rows, disconnect |
+| `jobs.ingest_radius_accounting` | every minute | Mirror `radacct` into `SessionLog` |
+| `jobs.close_stale_sessions` | every 5 minutes | Close `radacct` rows whose router stopped reporting |
+| `jobs.alert_manual_review` | every 5 minutes | Alert on payments needing review and on stuck payments |
+| `jobs.healthcheck_heartbeat` | every minute | Write a heartbeat; alert if Celery or reconcile is unhealthy |
+| `jobs.cleanup` | daily at 03:00 | Prune `radpostauth`; fail abandoned pending payments |
+
+To view or edit it, use the admin at **/admin/django_celery_beat/periodictask/**,
+or from the command line:
+
+```bash
+python manage.py sync_celery_schedule --show        # print only
+python manage.py sync_celery_schedule               # add anything missing
+python manage.py sync_celery_schedule --reschedule  # overwrite edits too
+```
+
+`jobs/migrations/0001_default_schedule.py` seeds the rows on first deploy, so a
+fresh install needs no manual step.
+
+### Behaviour worth knowing
+
+- **Idempotent.** Every job can run twice with no effect, because the underlying
+  service functions are.
+- **Locked.** Each job takes a Redis lock (`cache.add`) so a slow run and the
+  next tick do not overlap. A run that finds the lock held skips and says so:
+  `job=jobs.ingest_radius_accounting skipped: another run holds the lock`.
+- **One bad row never kills the batch.** Failures are logged and counted, and the
+  run continues; only a whole-task failure is re-raised so Celery can log it.
+- **One log line per run**, e.g.
+  `job=jobs.ingest_radius_accounting ok seen=12 created=3 updated=1 skipped=0 failed=0`.
+- **Task defaults** are in `hotspot/settings.py`: `acks_late`, a 300s time limit,
+  and `prefetch_multiplier=1`.
+
+### Alerts
+
+Two channels, both optional and configured by environment variable: a Telegram
+bot (`TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`) and email (`ALERT_EMAIL_TO`
+plus Django's `EMAIL_*` settings). Whichever is configured is used; with neither,
+each alert is logged as a warning.
+
+| Alert | Fires when | What it means |
+| --- | --- | --- |
+| Payment needs manual review | A payment has `needs_manual_review` and has not been alerted yet | We could not fully verify it — an amount mismatch, a duplicate receipt, or a payment settled by STK Query with no callback. Resolve it from the admin. |
+| Payments stuck pending | A payment has been pending over 30 minutes | Usually Safaricom is unreachable, or the callback is not arriving. Reconcile will retry; investigate if it persists. |
+| Celery heartbeat is stale | No heartbeat for over 3 minutes | The worker or beat is not running. This is the alert that tells you the alerting itself is broken. |
+| Payment reconcile keeps failing | `reconcile_pending_payments` failed 3 times in a row | Daraja is unreachable or credentials are wrong. Check `MPESA_*`. |
+
+Alerts are **rate limited to one per issue per hour**, so a fault that lasts a
+day does not produce a day of notifications. Messages never contain secrets,
+amounts, receipts or full phone numbers — phone numbers are masked
+(`2547****678`).
+
+### Reading the health of the system
+
+The staff dashboard has a **System health** panel: last heartbeat, last
+successful run per job, payments awaiting review (linked to the filtered admin
+list), pending payments over 10 minutes, and active RADIUS sessions. Red means
+the job has not succeeded within three minutes.
+
+The worker and beat also have Compose healthchecks. The beat check is process
+liveness only, because beat registers no worker; the dashboard heartbeat is what
+detects a beat that is alive but not sending.
+
+### A note on the legacy poller
+
+`deploy/docker-compose.radius.yml` also defines `radius-worker`, which polls
+accounting every 15 seconds. Celery now does that work on a schedule, so running
+both means the same sweep executes twice and duplicate disconnect packets go
+out. The poller is behind a profile and off by default:
+
+```bash
+docker compose -f docker-compose.yml -f deploy/docker-compose.radius.yml \
+  --profile legacy-poller up -d
+```
 
 ## Continuous integration
 
@@ -499,11 +607,6 @@ Not implemented yet — deliberately, with no placeholder code:
 - **RADIUS / CoovaChilli integration.** No packet handling, no device
   authorization, no accounting. This is what will actually grant bandwidth when
   a code is redeemed.
-- **Scheduled reconciliation.** The `reconcile_pending_payments` command works
-  and is idempotent, but nothing invokes it on a timer yet. Until you schedule
-  it, a lost callback leaves a payment pending indefinitely.
-- **Monitoring for `needs_manual_review`.** The flag is set correctly and is
-  filterable in the admin, but nothing alerts on it.
 
 ## Project layout
 
@@ -517,10 +620,13 @@ Not implemented yet — deliberately, with no placeholder code:
 |-- sessions_log/             SessionLog model and admin
 |-- dashboard/                staff dashboard: views, reporting queries, template
 |-- portal/                   customer portal: templates, vendored HTMX, plain CSS
-|-- hotspot/                  Django project: settings, urls, wsgi/asgi
+|-- jobs/                     Celery tasks, Redis lock, alerting, schedule seed
+|-- radius/                   FreeRADIUS schema, sync services, accounting ingest
+|-- deploy/                   FreeRADIUS image, WireGuard, DB role, compose overlay
+|-- hotspot/                  Django project: settings, celery app, urls, wsgi/asgi
 |-- .github/workflows/ci.yml  lint, checks + tests, docker build
 |-- Dockerfile                web image, runs as a non-root user
-|-- docker-compose.yml        web + db + redis with healthchecks
+|-- docker-compose.yml        web + worker + beat + db + redis with healthchecks
 |-- requirements.txt          pinned runtime dependencies
 |-- requirements-dev.txt      pinned development-only tooling
 `-- entrypoint.sh             migrate -> collectstatic -> gunicorn
