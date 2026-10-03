@@ -1,0 +1,19 @@
+{% comment %}
+Terminal fragment for a failed or cancelled payment. Deliberately does not
+echo the raw failure_reason: it is written for Safaricom's operators and can read
+like an error code. {% endcomment %}
+<div>
+  <div class="card center">
+    <h2>
+      {% if payment.status == "cancelled" %}{{ t.cancelled_title }}{% else %}{{ t.failed_title }}{% endif %}
+    </h2>
+    <p class="muted">
+      {% if payment.status == "cancelled" %}{{ t.cancelled_body }}{% else %}{{ t.failed_body }}{% endif %}
+    </p>
+  </div>
+
+  <div class="btn-row">
+    <a class="btn" href="{% url 'portal:buy' payment.package_id %}">{{ t.retry }}</a>
+    <a class="btn ghost" href="{% url 'portal:packages' %}">{{ t.back_home }}</a>
+  </div>
+</div>

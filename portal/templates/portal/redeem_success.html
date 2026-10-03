@@ -1,0 +1,33 @@
+{% extends "portal/base.html" %}
+{% load static %}
+{% block title %}{{ t.redeem_ok_title }}{% endblock %}
+
+{% block content %}
+  <h1>{{ t.redeem_ok_title }}</h1>
+
+  <div class="card">
+    <p class="muted">{{ t.your_code }}</p>
+    <p class="voucher-code">{{ voucher.code }}</p>
+    <button type="button" class="btn secondary"
+            data-copy="{{ voucher.code }}"
+            data-copied-label="{{ t.copied }}">{{ t.copy }}</button>
+  </div>
+
+  <div class="notice ok">{{ t.redeem_ok_body }}</div>
+
+  <div class="card">
+    <table class="kv">
+      <tr><th>{{ t.package }}</th><td>{{ voucher.package.name }}</td></tr>
+      <tr><th>{{ t.expires_at }}</th><td>{{ voucher.expires_at|date:"j M Y, H:i" }}</td></tr>
+    </table>
+  </div>
+
+  <div class="btn-row">
+    <a class="btn" href="{% url 'portal:account' %}">{{ t.account_title }}</a>
+    <a class="btn ghost" href="{% url 'portal:packages' %}">{{ t.back_home }}</a>
+  </div>
+{% endblock %}
+
+{% block scripts %}
+  <script src="{% static 'portal/portal.js' %}" defer></script>
+{% endblock %}

@@ -4,5 +4,8 @@ from django.urls import include, path
 urlpatterns = [
     path("admin/", admin.site.urls),
     path("dashboard/", include("dashboard.urls")),
+    # The customer portal is the site root; the public payment API sits under
+    # /api/ and does not collide with it.
+    path("", include("portal.urls")),
     path("", include("payments.urls")),
 ]

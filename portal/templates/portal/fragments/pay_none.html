@@ -1,0 +1,10 @@
+{% comment %}
+Returned when the session has no payment in flight (or the payment vanished).
+A 404 is the honest answer; htmx swaps it in and, having no hx-* attributes,
+stops polling. {% endcomment %}
+<div>
+  <div class="notice info">
+    {{ t.generic_error }}
+    <a href="{% url 'portal:packages' %}">{{ t.back_home }}</a>
+  </div>
+</div>

@@ -1,0 +1,14 @@
+{% comment %}
+Polled fragment. The hx-* attributes live on the root element, so swapping it
+with hx-swap="outerHTML" keeps polling while the payment is pending and stops
+it the moment a terminal fragment (which has no hx-* attributes) replaces this.
+{% endcomment %}
+<div hx-get="{% url 'portal:pay-status' %}"
+     hx-trigger="every 3s"
+     hx-swap="outerHTML">
+  <div class="card center">
+    <div class="spinner" role="status" aria-live="polite"></div>
+    <h2>{{ t.waiting_title }}</h2>
+    <p class="muted">{{ t.checking }}</p>
+  </div>
+</div>

@@ -1,0 +1,63 @@
+{% extends "portal/base.html" %}
+{% load static %}
+{% block title %}{{ t.recover_title }}{% endblock %}
+{% block nav_recover %}active{% endblock %}
+
+{% block content %}
+  <h1>{{ t.recover_title }}</h1>
+  <p class="lede">{{ t.recover_sub }}</p>
+
+  {% if locked %}
+    <div class="notice bad" role="alert">{{ lockout_message }}</div>
+  {% endif %}
+
+  {% if step == "receipt" %}
+    {# We found something. Only the tail of the code is shown; the M-Pesa
+       receipt is required before the full code is released. #}
+    <div class="card center">
+      <p class="muted">{{ found_code_message }}</p>
+      <p class="voucher-code">{{ masked }}</p>
+    </div>
+
+    {% if reveal_error %}
+      <div class="notice bad" role="alert">{{ t.reveal_failed }}</div>
+    {% endif %}
+
+    <form method="post" action="{% url 'portal:reveal-code' %}" data-guard novalidate>
+      {% csrf_token %}
+      <div class="field">
+        <label for="{{ reveal_form.receipt.id_for_label }}">{{ t.receipt_label }}</label>
+        {{ reveal_form.receipt }}
+        <p class="help">{{ t.receipt_help }}</p>
+      </div>
+      <div class="btn-row">
+        <button class="btn" type="submit">{{ t.reveal }}</button>
+        <a class="btn ghost" href="{% url 'portal:recover' %}">{{ t.back }}</a>
+      </div>
+    </form>
+  {% else %}
+    {% if step == "confirm" %}
+      {# No match found. Deliberately the same shape as a hit, without a mask,
+         so this cannot be used to find out whether a number ever paid. #}
+      <div class="notice info">{{ t.recover_none }}</div>
+    {% endif %}
+
+    <form method="post" data-guard novalidate>
+      {% csrf_token %}
+      {% include "portal/partials/form_errors.html" %}
+      <div class="field">
+        <label for="{{ form.phone.id_for_label }}">{{ t.phone_label }}</label>
+        {{ form.phone }}
+        <p class="help">{{ t.recover_step1 }}</p>
+      </div>
+      <div class="btn-row">
+        <button class="btn" type="submit">{{ t.continue }}</button>
+        <a class="btn ghost" href="{% url 'portal:packages' %}">{{ t.back }}</a>
+      </div>
+    </form>
+  {% endif %}
+{% endblock %}
+
+{% block scripts %}
+  <script src="{% static 'portal/portal.js' %}" defer></script>
+{% endblock %}

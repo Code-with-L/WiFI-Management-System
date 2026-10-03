@@ -77,6 +77,7 @@ INSTALLED_APPS = [
     "payments",
     "sessions_log",
     "dashboard",
+    "portal",
 ]
 
 MIDDLEWARE = [
@@ -89,6 +90,8 @@ MIDDLEWARE = [
     "django.contrib.auth.middleware.AuthenticationMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
+    # Adds the portal's security response headers (no-op for other apps).
+    "portal.middleware.PortalSecurityHeadersMiddleware",
 ]
 
 ROOT_URLCONF = "hotspot.urls"
@@ -106,6 +109,8 @@ TEMPLATES = [
                 "django.template.context_processors.request",
                 "django.contrib.auth.context_processors.auth",
                 "django.contrib.messages.context_processors.messages",
+                # Exposes `t` (translator) and `lang` to portal templates.
+                "portal.context_processors.portal",
             ],
         },
     },

@@ -1,0 +1,13 @@
+{% extends "portal/base.html" %}
+{% block title %}{{ t.blocked_title }}{% endblock %}
+
+{% block content %}
+  <h1>{{ t.blocked_title }}</h1>
+  {# Polite and non-technical: no reason, no staff notes, nothing to argue with
+     on a shared screen. #}
+  <div class="notice bad">{{ t.blocked_body }}</div>
+
+  <div class="btn-row">
+    <a class="btn ghost" href="{% url 'portal:packages' %}">{{ t.back_home }}</a>
+  </div>
+{% endblock %}

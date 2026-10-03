@@ -1,0 +1,74 @@
+{% extends "portal/base.html" %}
+{% load static %}
+{% block title %}{{ t.history_title }}{% endblock %}
+{% block nav_account %}active{% endblock %}
+
+{% block content %}
+  <h1>{{ t.history_title }}</h1>
+  <p class="lede">{{ t.signed_in_as }} <span class="mono">{{ customer.phone }}</span></p>
+
+  {% if not payments %}
+    <div class="notice info">{{ t.no_payments }}</div>
+  {% else %}
+    <div class="table-scroll">
+      <table class="kv">
+        <thead>
+          <tr>
+            <th>{{ t.date }}</th>
+            <th>{{ t.package }}</th>
+            <th>{{ t.amount }}</th>
+            <th>{{ t.status }}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for payment in payments %}
+            <tr>
+              <td>{{ payment.created_at|date:"j M Y" }}</td>
+              <td>{{ payment.package.name }}</td>
+              <td>KES {{ payment.amount|floatformat:0 }}</td>
+              <td>
+                {% if payment.status == "success" %}
+                  <span class="pill ok">{{ t.status_active }}</span>
+                {% elif payment.status == "cancelled" %}
+                  <span class="pill">{{ t.status_revoked }}</span>
+                {% else %}
+                  <span class="pill bad">{{ t.failed_title }}</span>
+                {% endif %}
+              </td>
+            </tr>
+            {% if payment.mpesa_receipt %}
+              <tr>
+                <th>{{ t.receipt }}</th>
+                <td colspan="3"><span class="mono">{{ payment.mpesa_receipt }}</span></td>
+              </tr>
+            {% endif %}
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+
+    {% if page.has_other_pages %}
+      <div class="pager">
+        {% if page.has_previous %}
+          <a href="?page={{ page.previous_page_number }}">&larr;</a>
+        {% else %}
+          <span>&larr;</span>
+        {% endif %}
+        <span>{{ page.number }} / {{ page.paginator.num_pages }}</span>
+        {% if page.has_next %}
+          <a href="?page={{ page.next_page_number }}">&rarr;</a>
+        {% else %}
+          <span>&rarr;</span>
+        {% endif %}
+      </div>
+    {% endif %}
+  {% endif %}
+
+  <div class="btn-row">
+    <a class="btn ghost" href="{% url 'portal:account' %}">{{ t.account_title }}</a>
+  </div>
+{% endblock %}
+
+{% block scripts %}
+  <script src="{% static 'portal/portal.js' %}" defer></script>
+{% endblock %}

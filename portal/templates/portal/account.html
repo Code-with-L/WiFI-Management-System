@@ -1,0 +1,81 @@
+{% extends "portal/base.html" %}
+{% load static %}
+{% block title %}{{ t.account_title }}{% endblock %}
+{% block nav_account %}active{% endblock %}
+
+{% block content %}
+  <h1>{{ t.account_title }}</h1>
+  <p class="lede">{{ t.signed_in_as }} <span class="mono">{{ customer.phone }}</span></p>
+
+  {% if not summary.voucher %}
+    <div class="notice info">{{ t.no_voucher }}</div>
+    <div class="btn-row">
+      <a class="btn" href="{% url 'portal:redeem' %}">{{ t.redeem_another }}</a>
+      <a class="btn ghost" href="{% url 'portal:packages' %}">{{ t.back_home }}</a>
+    </div>
+  {% else %}
+    <div class="card">
+      <table class="kv">
+        <tr>
+          <th>{{ t.voucher_label }}</th>
+          <td><span class="mono">{{ summary.voucher.code }}</span></td>
+        </tr>
+        <tr>
+          <th>{{ t.package }}</th>
+          <td>{{ summary.voucher.package.name }}</td>
+        </tr>
+        <tr>
+          <th>{{ t.voucher_status }}</th>
+          <td>
+            {% if summary.voucher.status == "revoked" %}
+              <span class="pill bad">{{ t.status_revoked }}</span>
+            {% elif summary.is_expired %}
+              <span class="pill bad">{{ t.status_expired }}</span>
+            {% elif summary.voucher.status == "active" %}
+              <span class="pill ok">{{ t.status_active }}</span>
+            {% else %}
+              <span class="pill">{{ t.status_unused }}</span>
+            {% endif %}
+          </td>
+        </tr>
+        <tr>
+          <th>{{ t.remaining }}</th>
+          <td>
+            {% if summary.voucher.status == "active" and not summary.is_expired %}
+              <strong>{{ remaining_label }}</strong>
+            {% else %}
+              &mdash;
+            {% endif %}
+          </td>
+        </tr>
+        <tr>
+          <th>{{ t.expires_at }}</th>
+          <td>{% if summary.voucher.expires_at %}{{ summary.voucher.expires_at|date:"j M Y, H:i" }}{% else %}&mdash;{% endif %}</td>
+        </tr>
+        <tr>
+          <th>{{ t.data_used }}</th>
+          <td>
+            {% if summary.data_limit_mb %}
+              {{ summary.data_used_mb|floatformat:1 }} MB / {{ summary.data_limit_mb }} MB
+            {% else %}
+              {{ summary.data_used_mb|floatformat:1 }} MB / {{ t.unlimited }}
+            {% endif %}
+          </td>
+        </tr>
+        <tr>
+          <th>{{ t.active_devices }}</th>
+          <td>{{ devices_label }}</td>
+        </tr>
+      </table>
+    </div>
+
+    <div class="btn-row">
+      <a class="btn secondary" href="{% url 'portal:payment-history' %}">{{ t.view_payments }}</a>
+      <a class="btn ghost" href="{% url 'portal:redeem' %}">{{ t.redeem_another }}</a>
+    </div>
+  {% endif %}
+{% endblock %}
+
+{% block scripts %}
+  <script src="{% static 'portal/portal.js' %}" defer></script>
+{% endblock %}

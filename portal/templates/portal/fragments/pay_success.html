@@ -1,0 +1,29 @@
+{% comment %}
+Terminal fragment: no hx-* attributes, so polling stops. The voucher code is
+only reachable by the session that started this payment. {% endcomment %}
+<div>
+  <div class="card center">
+    <h2>{{ t.success_title }}</h2>
+    <p class="muted">{{ t.success_body }}</p>
+  </div>
+
+  <p class="muted">{{ t.your_code }}</p>
+  <p class="voucher-code" data-code>{{ payment.voucher.code }}</p>
+
+  <button type="button" class="btn secondary"
+          data-copy="{{ payment.voucher.code }}"
+          data-copied-label="{{ t.copied }}">{{ t.copy }}</button>
+
+  <div class="card">
+    <table class="kv">
+      <tr><th>{{ t.package }}</th><td>{{ payment.package.name }}</td></tr>
+      <tr><th>{{ t.amount }}</th><td>KES {{ payment.amount|floatformat:0 }}</td></tr>
+      <tr><th>{{ t.expires_at }}</th><td>{{ payment.voucher.expires_at|date:"j M Y, H:i" }}</td></tr>
+    </table>
+  </div>
+
+  <div class="btn-row">
+    <a class="btn ghost" href="{% url 'portal:account' %}">{{ t.nav_account }}</a>
+    <a class="btn ghost" href="{% url 'portal:packages' %}">{{ t.back_home }}</a>
+  </div>
+</div>

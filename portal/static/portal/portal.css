@@ -1,0 +1,490 @@
+/* Customer portal styles.
+ *
+ * Mobile-first and dependency-free on purpose: the customers are on phones,
+ * often on a slow or metered connection inside a captive portal browser. One
+ * small file, no web fonts, no framework, no build step.
+ *
+ * Layout targets 360px wide and stays comfortable up to desktop.
+ */
+
+:root {
+  --brand: #146b3a;
+  --brand-dark: #0d4d29;
+  --ink: #16181d;
+  --muted: #5c6470;
+  --line: #dcdfe4;
+  --bg: #f4f6f8;
+  --card: #ffffff;
+  --danger: #b3261e;
+  --danger-bg: #fdecea;
+  --ok: #146b3a;
+  --ok-bg: #e6f4ec;
+  --radius: 10px;
+  /* Comfortably above the 44px minimum for a tap target. */
+  --tap: 52px;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  /* System fonts only: no download, no layout shift on a slow link. */
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+  font-size: 16px;
+  line-height: 1.5;
+}
+
+.wrap {
+  max-width: 640px;
+  margin: 0 auto;
+  padding: 0 16px 40px;
+}
+
+/* ---------------------------------------------------------------- header */
+.site-header {
+  background: var(--brand);
+  color: #fff;
+  padding: 12px 0;
+}
+
+.site-header .wrap {
+  padding-bottom: 0;
+}
+
+.site-title {
+  margin: 0;
+  font-size: 19px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.site-title a {
+  color: #fff;
+  text-decoration: none;
+}
+
+.tagline {
+  margin: 2px 0 0;
+  font-size: 13px;
+  opacity: 0.85;
+}
+
+.lang-switch {
+  display: flex;
+  gap: 6px;
+}
+
+.lang-switch a {
+  color: #fff;
+  text-decoration: none;
+  font-size: 12px;
+  padding: 7px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.5);
+  border-radius: 999px;
+  min-height: 34px;
+  display: inline-flex;
+  align-items: center;
+}
+
+.lang-switch a[aria-current="true"] {
+  background: #fff;
+  color: var(--brand);
+  font-weight: 700;
+}
+
+.nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 10px;
+}
+
+.nav a {
+  color: #fff;
+  text-decoration: none;
+  font-size: 14px;
+  padding: 11px 10px;
+  border-radius: 8px 8px 0 0;
+  min-height: var(--tap);
+  display: inline-flex;
+  align-items: center;
+}
+
+.nav a.active {
+  background: var(--bg);
+  color: var(--brand-dark);
+  font-weight: 700;
+}
+
+/* ------------------------------------------------------------------ page */
+h1 {
+  font-size: 22px;
+  margin: 22px 0 4px;
+}
+
+h2 {
+  font-size: 18px;
+  margin: 26px 0 10px;
+}
+
+.lede {
+  color: var(--muted);
+  margin: 0 0 18px;
+  font-size: 15px;
+}
+
+.card {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 16px;
+  margin-bottom: 14px;
+}
+
+.packages {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 14px;
+}
+
+@media (min-width: 480px) {
+  .packages {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
+.package-name {
+  font-size: 18px;
+  font-weight: 700;
+  margin: 0 0 2px;
+}
+
+.package-price {
+  font-size: 24px;
+  font-weight: 800;
+  color: var(--brand-dark);
+  margin: 0 0 12px;
+}
+
+.package-price small {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.specs {
+  list-style: none;
+  margin: 0 0 14px;
+  padding: 0;
+  font-size: 14px;
+}
+
+.specs li {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.specs li:last-child {
+  border-bottom: 0;
+}
+
+.specs .label {
+  color: var(--muted);
+}
+
+/* ----------------------------------------------------------------- forms */
+label {
+  display: block;
+  font-weight: 600;
+  font-size: 15px;
+  margin-bottom: 6px;
+}
+
+input[type="text"],
+input[type="tel"] {
+  width: 100%;
+  /* 17px stops iOS Safari zooming the viewport when a field is focused. */
+  font-size: 17px;
+  padding: 14px 12px;
+  min-height: var(--tap);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--ink);
+}
+
+input:focus-visible {
+  outline: 3px solid var(--brand);
+  outline-offset: 1px;
+  border-color: var(--brand);
+}
+
+.field {
+  margin-bottom: 16px;
+}
+
+.help {
+  font-size: 13px;
+  color: var(--muted);
+  margin: 6px 0 0;
+}
+
+.errors {
+  background: var(--danger-bg);
+  border: 1px solid var(--danger);
+  color: var(--danger);
+  border-radius: 8px;
+  padding: 12px;
+  margin-bottom: 16px;
+  font-size: 15px;
+}
+
+.errors ul {
+  margin: 0;
+  padding-left: 18px;
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: var(--tap);
+  padding: 14px 18px;
+  font-size: 17px;
+  font-weight: 700;
+  border: 0;
+  border-radius: 8px;
+  background: var(--brand);
+  color: #fff;
+  text-decoration: none;
+  cursor: pointer;
+  /* Stops the double-tap that would send two payments. */
+  touch-action: manipulation;
+}
+
+.btn:hover {
+  background: var(--brand-dark);
+}
+
+.btn.secondary {
+  background: #fff;
+  color: var(--brand-dark);
+  border: 1px solid var(--brand);
+}
+
+.btn.ghost {
+  background: transparent;
+  color: var(--muted);
+  border: 1px solid var(--line);
+}
+
+.btn-row {
+  display: grid;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+/* Loading states.
+ *
+ * htmx adds .htmx-request to the element that fired a request; the submit
+ * handler in portal.js adds .is-loading on a normal form POST. Both get the
+ * same treatment: dimmed and unclickable, with the label swapped for the
+ * "working" text so the customer gets feedback instead of a dead tap.
+ */
+.btn.htmx-request,
+.btn.is-loading {
+  opacity: 0.65;
+  pointer-events: none;
+}
+
+.btn .btn-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.btn.is-loading .btn-working,
+.btn.htmx-request .btn-working {
+  display: inline-flex;
+}
+
+.btn .btn-working {
+  display: none;
+}
+
+/* ----------------------------------------------------------------- states */
+.voucher-code {
+  font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  font-size: 34px;
+  font-weight: 800;
+  letter-spacing: 4px;
+  text-align: center;
+  background: var(--ok-bg);
+  color: var(--ok);
+  border: 2px dashed var(--ok);
+  border-radius: var(--radius);
+  padding: 20px 10px;
+  margin: 0 0 8px;
+  /* Long codes must not overflow a 360px screen. */
+  word-break: break-all;
+}
+
+.notice {
+  border-radius: var(--radius);
+  padding: 14px;
+  margin: 16px 0;
+  font-size: 15px;
+}
+
+.notice.ok {
+  background: var(--ok-bg);
+  color: var(--ok);
+  border: 1px solid var(--ok);
+}
+
+.notice.bad {
+  background: var(--danger-bg);
+  color: var(--danger);
+  border: 1px solid var(--danger);
+}
+
+.notice.info {
+  background: #eef2f6;
+  border: 1px solid var(--line);
+}
+
+.spinner {
+  width: 26px;
+  height: 26px;
+  margin: 0 auto 12px;
+  border: 3px solid var(--line);
+  border-top-color: var(--brand);
+  border-radius: 50%;
+  animation: spin 0.9s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.center {
+  text-align: center;
+}
+
+/* Respect users who ask for less motion. */
+@media (prefers-reduced-motion: reduce) {
+  .spinner {
+    animation: none;
+  }
+}
+
+/* ------------------------------------------------------------------ table */
+.kv {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 15px;
+}
+
+.kv th,
+.kv td {
+  text-align: left;
+  padding: 12px 8px;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+}
+
+.kv th {
+  color: var(--muted);
+  font-weight: 600;
+  width: 45%;
+}
+
+.table-scroll {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.pill {
+  display: inline-block;
+  font-size: 12px;
+  font-weight: 700;
+  padding: 4px 9px;
+  border-radius: 999px;
+  background: #eef2f6;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.pill.ok {
+  background: var(--ok-bg);
+  color: var(--ok);
+}
+
+.pill.bad {
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+
+.pager {
+  display: flex;
+  gap: 10px;
+  margin-top: 18px;
+}
+
+.pager a,
+.pager span {
+  flex: 1;
+  text-align: center;
+  min-height: var(--tap);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  text-decoration: none;
+  font-weight: 600;
+}
+
+.pager a {
+  border: 1px solid var(--brand);
+  color: var(--brand-dark);
+}
+
+.pager span {
+  color: var(--muted);
+  border: 1px solid var(--line);
+}
+
+.muted {
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.mono {
+  font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+}
+
+.site-footer {
+  margin-top: 30px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 13px;
+  text-align: center;
+}

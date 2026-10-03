@@ -1,0 +1,18 @@
+{% comment %}
+Shared form-error block. Kept in one place so every form reports problems the
+same way, and so nothing technical ever leaks into the message.
+{% endcomment %}
+{% if form.non_field_errors or form.errors %}
+  <div class="errors" role="alert">
+    <ul>
+      {% for error in form.non_field_errors %}
+        <li>{{ error }}</li>
+      {% endfor %}
+      {% for field in form %}
+        {% for error in field.errors %}
+          <li>{{ error }}</li>
+        {% endfor %}
+      {% endfor %}
+    </ul>
+  </div>
+{% endif %}

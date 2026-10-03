@@ -1,0 +1,29 @@
+{% extends "portal/base.html" %}
+{% load static %}
+
+{% block title %}{{ t.choose_plan }}{% endblock %}
+{% block nav_plans %}active{% endblock %}
+
+{% block content %}
+  <h1>{{ t.choose_plan }}</h1>
+  <p class="lede">{{ t.choose_plan_sub }}</p>
+
+  {% if not packages %}
+    <div class="notice info">{{ t.no_packages }}</div>
+  {% endif %}
+
+  <div class="packages">
+    {% for package in packages %}
+      <article class="card">
+        <h2 class="package-name">{{ package.name }}</h2>
+        <p class="package-price">KES {{ package.price|floatformat:0 }}<br><small>{{ package.duration_display }}</small></p>
+        <ul class="specs">
+          <li><span class="label">{{ t.speed }}</span><span>{{ package.speed_down_kbps }} / {{ package.speed_up_kbps }} kbps</span></li>
+          <li><span class="label">{{ t.data }}</span><span>{{ package.data_limit_display }}</span></li>
+          <li><span class="label">{{ t.devices }}</span><span>{{ package.max_devices }}</span></li>
+        </ul>
+        <a class="btn" href="{% url 'portal:buy' package.pk %}">{{ t.buy }}</a>
+      </article>
+    {% endfor %}
+  </div>
+{% endblock %}

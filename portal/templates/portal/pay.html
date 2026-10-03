@@ -1,0 +1,21 @@
+{% extends "portal/base.html" %}
+{% load static %}
+
+{% block title %}{{ t.waiting_title }}{% endblock %}
+
+{% comment %}
+The waiting screen. It renders the pending fragment server-side, which carries
+its own hx-get/hx-trigger, so polling starts on load without any inline script.
+{% endcomment %}
+{% block content %}
+  <h1>{{ t.waiting_title }}</h1>
+  <div class="notice info">{{ t.waiting_body }}</div>
+  {% include "portal/fragments/pay_pending.html" %}
+{% endblock %}
+
+{% block scripts %}
+  {# htmx is vendored into static, so the portal works with no CDN and no
+     internet connection beyond the hotspot itself. #}
+  <script src="{% static 'portal/htmx.min.js' %}" defer></script>
+  <script src="{% static 'portal/portal.js' %}" defer></script>
+{% endblock %}

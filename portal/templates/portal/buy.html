@@ -1,0 +1,44 @@
+{% extends "portal/base.html" %}
+{% load static %}
+
+{% block title %}{{ page_title }}{% endblock %}
+
+{% block content %}
+  <h1>{{ page_title }}</h1>
+
+  <div class="card">
+    <table class="kv">
+      <tr><th>{{ t.confirm_package }}</th><td>{{ package.name }}</td></tr>
+      <tr><th>{{ t.price }}</th><td>KES {{ package.price|floatformat:0 }}</td></tr>
+      <tr><th>{{ t.speed }}</th><td>{{ package.speed_down_kbps }} / {{ package.speed_up_kbps }} kbps</td></tr>
+      <tr><th>{{ t.data }}</th><td>{{ package.data_limit_display }}</td></tr>
+      <tr><th>{{ t.devices }}</th><td>{{ package.max_devices }}</td></tr>
+    </table>
+  </div>
+
+  <form method="post" action="{% url 'portal:start-payment' package.pk %}" data-guard novalidate>
+    {% csrf_token %}
+    {% include "portal/partials/form_errors.html" %}
+
+    <div class="field">
+      <label for="{{ form.phone.id_for_label }}">{{ form.phone.label }}</label>
+      {{ form.phone }}
+      <p class="help">{{ t.phone_help }}</p>
+    </div>
+
+    <div class="btn-row">
+      {# data-guard makes portal.js disable the button on submit, so a double
+         tap cannot send two payments. The .btn-working span is the label shown
+         while the request is in flight. #}
+      <button class="btn" type="submit">
+        <span class="btn-label">{{ pay_label }}</span>
+        <span class="btn-working">{{ t.paying }}</span>
+      </button>
+      <a class="btn ghost" href="{% url 'portal:packages' %}">{{ t.back }}</a>
+    </div>
+  </form>
+{% endblock %}
+
+{% block scripts %}
+  <script src="{% static 'portal/portal.js' %}" defer></script>
+{% endblock %}

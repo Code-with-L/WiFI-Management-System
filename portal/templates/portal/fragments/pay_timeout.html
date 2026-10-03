@@ -1,0 +1,16 @@
+{% comment %}
+Terminal fragment shown once the poll window has elapsed. Dropping the hx-*
+attributes is what stops the loop, so this doubles as the "give up" state. {% endcomment %}
+<div>
+  <div class="card center">
+    <h2>{{ t.still_waiting_title }}</h2>
+    <p class="muted">{{ t.still_waiting_body }}</p>
+  </div>
+
+  <div class="btn-row">
+    <a class="btn" href="{% url 'portal:buy' payment.package_id %}">{{ t.retry }}</a>
+    {# "I already paid" sends the customer to receipt verification, which is the
+       only safe way to recover a code when the callback never showed up. #}
+    <a class="btn secondary" href="{% url 'portal:recover' %}">{{ t.already_paid }}</a>
+  </div>
+</div>

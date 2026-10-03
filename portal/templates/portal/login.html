@@ -1,0 +1,38 @@
+{% extends "portal/base.html" %}
+{% load static %}
+{% block title %}{{ t.login_title }}{% endblock %}
+{% block nav_login %}active{% endblock %}
+
+{% block content %}
+  <h1>{{ t.login_title }}</h1>
+  <p class="lede">{{ t.login_sub }}</p>
+
+  {% if locked %}
+    {# Deliberately the same wording for IP and phone lockouts. #}
+    <div class="notice bad" role="alert">{{ lockout_message }}</div>
+  {% endif %}
+
+  <form method="post" data-guard novalidate>
+    {% csrf_token %}
+    {% include "portal/partials/form_errors.html" %}
+
+    <div class="field">
+      <label for="{{ form.phone.id_for_label }}">{{ t.phone_label }}</label>
+      {{ form.phone }}
+    </div>
+
+    <div class="field">
+      <label for="{{ form.code.id_for_label }}">{{ t.voucher_label }}</label>
+      {{ form.code }}
+    </div>
+
+    <div class="btn-row">
+      <button class="btn" type="submit">{{ t.sign_in }}</button>
+      <a class="btn ghost" href="{% url 'portal:redeem' %}">{{ t.have_code }}</a>
+    </div>
+  </form>
+{% endblock %}
+
+{% block scripts %}
+  <script src="{% static 'portal/portal.js' %}" defer></script>
+{% endblock %}
