@@ -40,7 +40,14 @@ server default {
     }
 
     session {
-        sql                # Simultaneous-Use: counts open radacct rows
+        # Simultaneous-Use: counts open radacct rows and rejects when the count
+        # reaches the voucher's limit.
+        #
+        # Deliberately nothing follows the `sql` call. An `if` block here
+        # overwrites the section's return code, which turned a Simultaneous-Use
+        # rejection into an accept. The DEVICE_LIMIT Reply-Message comes from
+        # radius_reply_v instead, which needs no branching here.
+        sql
     }
 
     post-auth {
@@ -52,6 +59,14 @@ server default {
         Post-Auth-Type REJECT {
             update request {
                 &User-Password := "<redacted>"
+            }
+            # EXPIRED, DEVICE_LIMIT and DATA_FINISHED arrive here as reply items
+            # from radius_reply_v, so anything still unlabelled was rejected
+            # because the password did not match.
+            if (!&reply:Reply-Message) {
+                update reply {
+                    &Reply-Message := "INVALID_CODE"
+                }
             }
             sql
             attr_filter.access_reject
