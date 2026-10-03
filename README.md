@@ -1,4 +1,4 @@
-# WiFi Management System
+﻿# WiFi Management System
 
 Billing and administration backend for a pay-per-use Wi-Fi hotspot.
 
@@ -6,7 +6,7 @@ Customers buy a time-based package, receive a voucher code, and redeem it to
 get online. This repository contains the billing core: the catalogue of
 packages, the customer and voucher ledgers, a payment audit log, session
 records, and a staff dashboard. M-Pesa payment collection and the RADIUS
-integration that actually grants bandwidth are **not implemented yet** — see
+integration that actually grants bandwidth are **not implemented yet** â€” see
 [Status](#status).
 
 ## Stack
@@ -45,8 +45,8 @@ docker compose exec web python manage.py createsuperuser
 
 Then open:
 
-- <http://localhost:8000/admin/> — admin site
-- <http://localhost:8000/dashboard/> — staff dashboard
+- <http://localhost:8000/admin/> â€” admin site
+- <http://localhost:8000/dashboard/> â€” staff dashboard
 
 Run the tests:
 
@@ -75,7 +75,7 @@ docker compose exec web python manage.py shell
 
 ## Packages
 
-`seed_packages` is idempotent — it matches on the package name, so re-running
+`seed_packages` is idempotent â€” it matches on the package name, so re-running
 it updates prices in place and never duplicates rows.
 
 | Package | Price (KES) | Duration | Down / up | Devices |
@@ -90,7 +90,7 @@ it updates prices in place and never duplicates rows.
 | 1 Month | 560 | 30 days | 10000 / 5000 kbps | 5 |
 
 All packages are currently uncapped on data (`data_limit_mb` is null, meaning
-unlimited). Speeds and device limits are defaults — edit them in the admin or
+unlimited). Speeds and device limits are defaults â€” edit them in the admin or
 in `packages/management/commands/seed_packages.py`.
 
 Packages that exist in the database but not in the seed list are **reported and
@@ -125,7 +125,7 @@ Both `2547` (Safaricom) and `2541` (Airtel) prefixes are accepted.
 
 Normalization runs in `Customer.clean()` as well as `Customer.save()`.
 Django discards the return value of a field validator, so a validator alone
-would never rewrite the value — and uniqueness checks would run against the
+would never rewrite the value â€” and uniqueness checks would run against the
 un-normalized form.
 
 ### Voucher codes
@@ -151,7 +151,7 @@ than one query per code, and tags every voucher in a run with the same
 | Packages | Full CRUD, price and active flag editable inline |
 | Customers | Search by phone, block / unblock in bulk, see lifetime value |
 | Vouchers | Generate in bulk (package + quantity), revoke in bulk, filter by batch |
-| Payments | **Read-only** — add, change and delete are all disabled |
+| Payments | **Read-only** â€” add, change and delete are all disabled |
 | Session log | Browse sessions, durations and termination reasons |
 
 Payments are deliberately view-only. They are written by the payment
@@ -168,7 +168,7 @@ changelist filtered to that batch.
 `/dashboard/` is restricted to active staff users; anyone else is redirected to
 the admin login. It shows:
 
-- Revenue today, this week (from Monday) and this month — successful payments only
+- Revenue today, this week (from Monday) and this month â€” successful payments only
 - Active and unused voucher counts
 - Payment totals grouped by status
 - A Chart.js bar chart of daily revenue for the last 30 days
@@ -193,6 +193,15 @@ UTC offset.
 | `POSTGRES_HOST` / `_PORT` / `_CONN_MAX_AGE` | `db` and `5432` inside Compose |
 | `REDIS_URL` | `redis://redis:6379/0` inside Compose |
 | `GUNICORN_WORKERS` / `_TIMEOUT` / `_PORT` | Defaults `3` / `60` / `8000` |
+| `MPESA_ENV` | `sandbox` or `production` |
+| `MPESA_CONSUMER_KEY` / `_SECRET` | Daraja app credentials |
+| `MPESA_SHORTCODE` / `_PASSKEY` | Paybill or Till number and its passkey |
+| `MPESA_TRANSACTION_TYPE` | `CustomerPayBillOnline` (paybill) or `CustomerBuyGoodsOnline` (till) |
+| `MPESA_CALLBACK_BASE_URL` | Public HTTPS base URL Safaricom can reach |
+| `MPESA_CALLBACK_SECRET` | **Required in production.** Random token guarding the unsigned callback |
+| `MPESA_ALLOWED_CALLBACK_IPS` | Optional Safaricom IP allowlist; empty disables it |
+| `MPESA_TIMEOUT_SECONDS` / `_MAX_RETRIES` / `_BACKOFF_FACTOR` | HTTP client tuning, defaults `15` / `3` / `1.5` |
+| `PAYMENT_RATE_LIMIT_PER_IP` / `_PER_PHONE` | Initiate-endpoint throttling, defaults `10` per 60s and `3` per 120s |
 
 `DJANGO_SECRET_KEY` and `POSTGRES_PASSWORD` are required and have no defaults.
 There is an explicit guard against the placeholder value shipped in
@@ -215,12 +224,105 @@ Check the production posture with:
 docker compose exec web python manage.py check --deploy
 ```
 
+## M-Pesa (Daraja STK Push)
+
+Payments are collected with Safaricom's Daraja STK Push ("Lipa na M-Pesa
+Online"). A customer posts their phone number and a package, gets an M-Pesa
+prompt on their handset, enters their PIN, and Safaricom calls back the server.
+Only once that callback reports success is a voucher issued.
+
+### API
+
+All three endpoints are public and JSON-only. The first two are unauthenticated
+by design â€” they are called from a captive portal before the customer has any
+account.
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `POST` | `/api/payments/initiate/` | Start a payment and fire the STK push |
+| `GET` | `/api/payments/<id>/status/?token=â€¦` | Read the outcome |
+| `POST` | `/api/mpesa/callback/<secret>/` | Safaricom's callback (configured by Daraja) |
+
+```bash
+# Start a payment. Returns the token needed to poll the status.
+curl -X POST http://localhost:8000/api/payments/initiate/ \
+  -H 'Content-Type: application/json' \
+  -d '{"phone": "0712345678", "package_id": 1}'
+
+# {"payment_id": 42, "status_token": "â€¦", "status": "pending"}
+
+# Poll until it succeeds; the voucher code appears in the response.
+curl "http://localhost:8000/api/payments/42/status/?token=<status_token>"
+```
+
+### Why the status endpoint needs a token
+
+Payment IDs are sequential, and a voucher code is a bearer token: whoever holds
+it gets the bandwidth. An endpoint keyed on the payment ID alone would let
+anyone walk `1, 2, 3â€¦` and harvest every paid voucher. So `initiate` returns a
+random `status_token` once, and the status endpoint returns `404` without it.
+
+### Idempotency and lost callbacks
+
+Safaricom retries callbacks, and sometimes none arrive at all. Both are handled:
+
+- The row is locked with `select_for_update()` for the whole state change, and
+  an already-successful payment returns immediately. **One payment can only ever
+  issue one voucher**, no matter how many callbacks arrive.
+- `reconcile_pending_payments` asks Daraja directly (STK Query) about any payment
+  pending between 2 minutes and 24 hours. Anything older is treated as abandoned
+  and failed. It is idempotent, so schedule it as often as you like:
+
+```bash
+docker compose exec web python manage.py reconcile_pending_payments
+```
+
+Run it every 1â€“2 minutes from cron or a scheduler. Celery is deliberately not
+wired up yet; the management command is the supported path.
+
+### Guard rails
+
+| Risk | Handling |
+| --- | --- |
+| Unsigned callback forged | Long random secret in the URL path, compared with `hmac.compare_digest`; optional Safaricom IP allowlist |
+| Amount mismatch | Payment failed and flagged `needs_manual_review`; **no voucher issued** |
+| Receipt reused on a second payment | Second payment failed and flagged |
+| Double-clicked pay button | Same phone + package pending within 120s is rejected with `409` |
+| Daraja down or slow | Network errors and 5xx retried with exponential backoff, then the payment fails cleanly rather than hanging |
+| Callback storm | Every valid callback path returns `200` immediately, including for malformed bodies |
+| Voucher-code guessing | 404 on a token mismatch, and the response never contains a code without one |
+| Config missing or left as the placeholder | Payment fails with an explicit reason instead of raising a 500 |
+
+`needs_manual_review` is the operator queue. A payment reconciled through STK
+Query is marked successful but flagged, because that response carries neither
+the amount nor the receipt number, so it cannot be fully verified.
+
+### Sandbox testing
+
+1. Create an app at <https://developer.safaricom.co.ke> and subscribe to
+   "Lipa na M-Pesa Online".
+2. Put the consumer key and secret in `.env`, plus the sandbox paybill `174379`
+   and its published passkey.
+3. Expose the app over HTTPS: `ngrok http 8000`, then set
+   `MPESA_CALLBACK_BASE_URL` to the ngrok URL.
+4. Generate a real `MPESA_CALLBACK_SECRET` and set it in `.env`.
+5. `docker compose up -d --build`, then POST to `/api/payments/initiate/` with
+   `{"phone": "254708374149", "package_id": 1}`. That MSISDN is Safaricom's
+   sandbox test number and completes without a real PIN prompt.
+6. Watch the callback arrive in the ngrok inspector on <http://127.0.0.1:4040>,
+   then poll the status endpoint until `voucher_code` appears.
+
+Before going live: switch `MPESA_ENV` to `production`, use your production
+shortcode and credentials, serve a real HTTPS domain, enable
+`MPESA_ALLOWED_CALLBACK_IPS` with Safaricom's current ranges, and make sure the
+server clock is NTP-synced (the Daraja password scheme is time sensitive).
+
 ## Dependencies
 
 Every version is pinned exactly, so a rebuild months from now produces the same
 image.
 
-### Runtime — `requirements.txt`
+### Runtime â€” `requirements.txt`
 
 | Package | Version | Why it is needed |
 | --- | --- | --- |
@@ -229,8 +331,9 @@ image.
 | `redis` | 8.1.0 | Client library used by Django's Redis cache backend, which backs sessions and caching |
 | `gunicorn` | 23.0.0 | WSGI server. Django's built-in server is single-threaded and unsuitable for production |
 | `whitenoise` | 6.12.0 | Serves collected static files (admin CSS/JS) straight from gunicorn, so no separate web server or CDN is needed to get started |
+| `requests` | 2.34.2 | HTTP client for the Daraja M-Pesa API |
 
-### Development — `requirements-dev.txt`
+### Development â€” `requirements-dev.txt`
 
 | Package | Version | Why it is needed |
 | --- | --- | --- |
@@ -256,7 +359,7 @@ on demand from the Actions tab. Three independent jobs:
 
 | Job | What it does |
 | --- | --- |
-| `lint` | `pyflakes` over the whole tree — catches unused imports and undefined names |
+| `lint` | `pyflakes` over the whole tree â€” catches unused imports and undefined names |
 | `test` | Starts a PostgreSQL 16 and a Redis 7 service, then runs `manage.py check`, `makemigrations --check` (fails if a model change has no migration) and the full test suite |
 | `docker-build` | Builds the web image without pushing it, catching a broken Dockerfile or an unpinned dependency |
 
@@ -274,7 +377,7 @@ Notes:
   context to service definitions. If you change one, change both.
 
 To require CI to pass before merging, add a **required status check** on `main`
-under **Settings → Branches → Branch protection rules** (or a repository
+under **Settings â†’ Branches â†’ Branch protection rules** (or a repository
 ruleset). Require `Lint`, `Checks and tests` and `Docker image builds`.
 
 > **Not available on this plan.** Branch protection and repository rulesets for
@@ -290,9 +393,12 @@ ruleset). Require `Lint`, `Checks and tests` and `Docker image builds`.
 docker compose exec web python manage.py test
 ```
 
-77 tests cover phone normalization, voucher code generation and bulk generation,
+115 tests cover phone normalization, voucher code generation and bulk generation,
 revenue period boundaries, dashboard access control, the read-only payment
-admin, every admin action, and the seed command's idempotency.
+admin, every admin action, and the seed command's idempotency. The M-Pesa suite
+mocks Daraja's transport, so the full flow â€” push, callback, duplicate callback,
+amount mismatch, duplicate receipt, cancellation, reconciliation and the rate
+limits â€” runs offline.
 
 ## Status
 
@@ -302,39 +408,40 @@ Implemented:
 - Customer, voucher, payment and session models with admin interfaces
 - Bulk voucher generation, revocation, customer blocking
 - Staff dashboard with revenue reporting
+- M-Pesa Daraja STK Push: initiation, callbacks, reconciliation, rate limiting
 
-Not implemented yet — deliberately, with no placeholder code:
+Not implemented yet â€” deliberately, with no placeholder code:
 
-- **M-Pesa integration.** The `Payment` model has the fields an M-Pesa callback
-  needs (`checkout_request_id`, `mpesa_receipt`, `raw_callback`, `failure_reason`)
-  but nothing populates them yet. Because payments are an audit log, the code
-  that writes them must land before the ledger is trusted.
-- **Voucher redemption.** `Voucher.activate()` does not exist; status moves
-  between `unused`, `active`, `expired` and `revoked` are not yet automated.
-  Expiry is currently evaluated at read time via `Voucher.is_expired`; a
-  scheduled job is still needed to persist the transition.
+- **Voucher redemption.** `Voucher.activate()` does not exist; a voucher is
+  currently issued already-active by the payment flow, but nothing consumes a
+  code yet.
 - **RADIUS / CoovaChilli integration.** No packet handling, no device
   authorization, no accounting. This is what will actually grant bandwidth when
   a code is redeemed.
+- **Scheduled reconciliation.** The `reconcile_pending_payments` command works
+  and is idempotent, but nothing invokes it on a timer yet. Until you schedule
+  it, a lost callback leaves a payment pending indefinitely.
+- **Monitoring for `needs_manual_review`.** The flag is set correctly and is
+  filterable in the admin, but nothing alerts on it.
 
 ## Project layout
 
 ```
 .
-├── core/                     shared TimeStampedModel base and field validators
-├── packages/                 Package model, admin, seed_packages command
-├── customers/                Customer model, admin, block/unblock actions
-├── vouchers/                 Voucher model, code generation service, bulk admin
-├── payments/                 Payment audit log, read-only admin
-├── sessions_log/             SessionLog model and admin
-├── dashboard/                staff dashboard: views, reporting queries, template
-├── hotspot/                  Django project: settings, urls, wsgi/asgi
-├── .github/workflows/ci.yml  lint, checks + tests, docker build
-├── Dockerfile                web image, runs as a non-root user
-├── docker-compose.yml        web + db + redis with healthchecks
-├── requirements.txt          pinned runtime dependencies
-├── requirements-dev.txt      pinned development-only tooling
-└── entrypoint.sh             migrate -> collectstatic -> gunicorn
+â”œâ”€â”€ core/                     shared TimeStampedModel base and field validators
+â”œâ”€â”€ packages/                 Package model, admin, seed_packages command
+â”œâ”€â”€ customers/                Customer model, admin, block/unblock actions
+â”œâ”€â”€ vouchers/                 Voucher model, code generation service, bulk admin
+â”œâ”€â”€ payments/                 Payment ledger, read-only admin, Daraja client, services
+â”œâ”€â”€ sessions_log/             SessionLog model and admin
+â”œâ”€â”€ dashboard/                staff dashboard: views, reporting queries, template
+â”œâ”€â”€ hotspot/                  Django project: settings, urls, wsgi/asgi
+â”œâ”€â”€ .github/workflows/ci.yml  lint, checks + tests, docker build
+â”œâ”€â”€ Dockerfile                web image, runs as a non-root user
+â”œâ”€â”€ docker-compose.yml        web + db + redis with healthchecks
+â”œâ”€â”€ requirements.txt          pinned runtime dependencies
+â”œâ”€â”€ requirements-dev.txt      pinned development-only tooling
+â””â”€â”€ entrypoint.sh             migrate -> collectstatic -> gunicorn
 ```
 
 The project is mounted into the `web` container as a volume, so code edits are

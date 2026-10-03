@@ -32,6 +32,11 @@ def env_int(name, default):
     return int(os.environ.get(name, default))
 
 
+def env_float(name, default):
+    """Read a float environment variable."""
+    return float(os.environ.get(name, default))
+
+
 def env_list(name, default=""):
     """Read a comma separated environment variable as a list."""
     raw = os.environ.get(name, default)
@@ -206,6 +211,46 @@ if SECURE_COOKIES:
 if not DEBUG:
     SECURE_CONTENT_TYPE_NOSNIFF = True
     X_FRAME_OPTIONS = "DENY"
+
+# ---------------------------------------------------------------------------
+# M-Pesa Daraja (STK Push / Lipa na M-Pesa Online)
+#
+# Credentials default to empty so the project still boots for local work and
+# tests without a Daraja account. payments.daraja.DarajaClient refuses to make
+# a call when they are missing, so the misconfiguration surfaces at the point of
+# use instead of at import time.
+# ---------------------------------------------------------------------------
+MPESA_ENV = env("MPESA_ENV", "sandbox")  # "sandbox" or "production"
+MPESA_CONSUMER_KEY = env("MPESA_CONSUMER_KEY", "")
+MPESA_CONSUMER_SECRET = env("MPESA_CONSUMER_SECRET", "")
+MPESA_SHORTCODE = env("MPESA_SHORTCODE", "")
+MPESA_PASSKEY = env("MPESA_PASSKEY", "")
+MPESA_TRANSACTION_TYPE = env("MPESA_TRANSACTION_TYPE", "CustomerPayBillOnline")
+MPESA_ACCOUNT_REFERENCE = env("MPESA_ACCOUNT_REFERENCE", "HOTSPOT")
+MPESA_TRANSACTION_DESC = env("MPESA_TRANSACTION_DESC", "WiFi Access")
+
+# Public HTTPS base URL that Safaricom can reach (ngrok in development).
+MPESA_CALLBACK_BASE_URL = env("MPESA_CALLBACK_BASE_URL", "")
+
+# Long random token embedded in the callback URL path. Generate with:
+#   python -c "import secrets; print(secrets.token_urlsafe(32))"
+MPESA_CALLBACK_SECRET = env("MPESA_CALLBACK_SECRET", "")
+
+# Optional source-IP allowlist for callbacks. Empty disables the check, because
+# Safaricom publishes several ranges and changes them without notice.
+MPESA_ALLOWED_CALLBACK_IPS = env_list("MPESA_ALLOWED_CALLBACK_IPS")
+
+MPESA_TIMEOUT_SECONDS = env_int("MPESA_TIMEOUT_SECONDS", 15)
+MPESA_MAX_RETRIES = env_int("MPESA_MAX_RETRIES", 3)
+MPESA_BACKOFF_FACTOR = env_float("MPESA_BACKOFF_FACTOR", 1.5)
+
+# Rate limiting for the public initiate-payment endpoint.
+PAYMENT_RATE_LIMIT_PER_IP = env_int("PAYMENT_RATE_LIMIT_PER_IP", 10)
+PAYMENT_RATE_LIMIT_IP_WINDOW_SECONDS = env_int("PAYMENT_RATE_LIMIT_IP_WINDOW_SECONDS", 60)
+PAYMENT_RATE_LIMIT_PER_PHONE = env_int("PAYMENT_RATE_LIMIT_PER_PHONE", 3)
+PAYMENT_RATE_LIMIT_PHONE_WINDOW_SECONDS = env_int(
+    "PAYMENT_RATE_LIMIT_PHONE_WINDOW_SECONDS", 120
+)
 
 LOGGING = {
     "version": 1,

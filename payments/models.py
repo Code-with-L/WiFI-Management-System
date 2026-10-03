@@ -1,7 +1,19 @@
+import secrets
+
 from django.core.validators import MinValueValidator
 from django.db import models
 
 from core.models import TimeStampedModel
+
+
+def generate_public_token():
+    """Return the secret a customer must present to read their payment status.
+
+    Payment IDs are sequential, so an unauthenticated status endpoint keyed on
+    the ID alone would let anyone walk `1, 2, 3...` and harvest every paid
+    voucher code. This token is returned once, at payment time.
+    """
+    return secrets.token_urlsafe(32)
 
 
 class Payment(TimeStampedModel):
@@ -64,6 +76,46 @@ class Payment(TimeStampedModel):
     )
     failure_reason = models.CharField(max_length=255, blank=True, default="")
 
+    # --- M-Pesa / Daraja fields -----------------------------------------
+    merchant_request_id = models.CharField(
+        max_length=50,
+        null=True,
+        blank=True,
+        help_text="MerchantRequestID returned when the STK push was accepted.",
+    )
+    result_code = models.IntegerField(
+        null=True,
+        blank=True,
+        help_text="M-Pesa ResultCode. 0 = success, 1032 = user cancelled.",
+    )
+    result_desc = models.CharField(max_length=255, null=True, blank=True)
+    needs_manual_review = models.BooleanField(
+        default=False,
+        help_text=(
+            "Set when we could not fully verify the payment, e.g. an amount "
+            "mismatch or a duplicate receipt. Alert on these."
+        ),
+    )
+    voucher = models.OneToOneField(
+        "vouchers.Voucher",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="payment",
+        help_text="Voucher issued once this payment succeeded.",
+    )
+    public_token = models.CharField(
+        max_length=64,
+        unique=True,
+        default=generate_public_token,
+        editable=False,
+        help_text=(
+            "Secret handed to the customer at payment time. The public status "
+            "endpoint requires it, so voucher codes cannot be harvested by "
+            "guessing payment IDs."
+        ),
+    )
+
     class Meta:
         ordering = ["-created_at"]
         indexes = [
@@ -71,6 +123,8 @@ class Payment(TimeStampedModel):
             models.Index(fields=["status", "-created_at"], name="payment_status_created_idx"),
             models.Index(fields=["-created_at"], name="payment_created_idx"),
             models.Index(fields=["customer", "-created_at"], name="payment_cust_created_idx"),
+            # Drives the "needs attention" queue in the admin.
+            models.Index(fields=["needs_manual_review"], name="payment_review_idx"),
         ]
 
     def __str__(self):
