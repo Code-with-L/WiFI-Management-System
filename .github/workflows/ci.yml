@@ -123,7 +123,7 @@ jobs:
           fi
           exit $STATUS
         env:
-          EXPECTED_MIN_TESTS: 476
+          EXPECTED_MIN_TESTS: 487
 
   docker-build:
     name: Docker image builds

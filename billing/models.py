@@ -290,6 +290,7 @@ class AuditLog(models.Model):
     class Action(models.TextChoices):
         INVOICE_CREATE = "invoice_create", "Invoice created"
         INVOICE_ISSUE = "invoice_issue", "Invoice issued"
+        INVOICE_PRICE_OVERRIDE = "invoice_price_override", "Invoice line price overridden"
         INVOICE_PAY = "invoice_pay", "Invoice marked paid"
         INVOICE_VOID = "invoice_void", "Invoice voided"
         INVOICE_REPRINT = "invoice_reprint", "Invoice reprinted"

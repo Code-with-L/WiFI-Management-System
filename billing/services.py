@@ -212,6 +212,45 @@ def _restore_stock(invoice, *, actor=None):
     return True
 
 
+def _record_price_overrides(invoice, items, *, actor=None):
+    """Log any line charged at something other than its list price.
+
+    A cashier may hand a discount or a goodwill price, and nothing else in the
+    ledger records that it happened: once issued, the line only shows what was
+    charged, so the invoice cannot be told apart from one sold at full price.
+
+    This exists because issuing deliberately keeps the price typed on the line
+    rather than re-reading the product (see _snapshot), which is what makes a
+    per-sale price possible in the first place.
+    """
+    for item in items:
+        if item.package_id and item.package:
+            list_price = item.package.price
+        elif item.product_id and item.product:
+            list_price = item.product.unit_price
+        else:
+            # A free-text line has no list price to compare against.
+            continue
+        if item.unit_price == list_price:
+            continue
+        record_audit(
+            AuditLog.Action.INVOICE_PRICE_OVERRIDE, actor=actor, obj=invoice,
+            message=(f"{invoice.number}: {item.description} charged "
+                     f"{item.unit_price} instead of list price {list_price} "
+                     f"(x{item.qty})")[:255],
+            changes={
+                "line": str(item.pk),
+                "description": item.description,
+                "quantity": item.qty,
+                "unit_price": {"from": str(list_price), "to": str(item.unit_price)},
+                "difference_per_unit": str(item.unit_price - list_price),
+                "line_total_difference": str(
+                    (item.unit_price - list_price) * item.qty),
+            },
+        )
+    return invoice
+
+
 # --------------------------------------------------------------------------- lifecycle
 
 
@@ -257,7 +296,9 @@ def issue_invoice(invoice, *, actor=None, now=None):
     if not invoice.items.exists():
         raise BillingError(f"{invoice.number} has no lines to issue")
 
-    _snapshot(list(invoice.items.select_related("product", "package").all()))
+    items = list(invoice.items.select_related("product", "package").all())
+    _snapshot(items)
+    _record_price_overrides(invoice, items, actor=actor)
     # Stock is checked after the snapshot so the check sees the final quantities.
     _check_stock(invoice)
     _apply_stock(invoice, actor=actor)
