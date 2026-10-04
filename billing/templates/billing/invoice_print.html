@@ -1,0 +1,171 @@
+{% comment %}
+Printable invoice / receipt.
+
+Two layouts chosen by ?layout=a4 or ?layout=thermal:
+* a4     - a full page invoice, for a folder or an emailed copy.
+* thermal - an 80mm receipt roll, what the counter printer actually uses.
+
+Printing is done by the browser (Ctrl+P / the Print button), so no PDF library is
+needed. The @media print rules below drop the on-screen chrome and set a paper
+width per layout, which is all a browser needs to produce a correct PDF.
+
+A duplicate reprint shows a DUPLICATE watermark so a second copy cannot be passed
+off as the original.
+{% endcomment %}
+{% load static %}<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{ invoice.number }}</title>
+<style>
+  body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+         color: #111; margin: 0; padding: 16px; background: #f4f4f4; }
+  .sheet { background: #fff; margin: 0 auto 16px; box-shadow: 0 1px 4px rgba(0,0,0,.2); }
+  .bar { background: #333; color: #fff; padding: 10px 16px; margin-bottom: 16px; }
+  .bar a { color: #fff; margin-left: 12px; }
+
+  /* ---------- A4 ---------- */
+  .a4 { width: 210mm; min-height: 297mm; padding: 16mm; box-sizing: border-box; position: relative; }
+  .a4 h1 { font-size: 20px; margin: 0; }
+  .a4 .biz { font-size: 12px; line-height: 1.5; }
+  .a4 .heads { display: flex; justify-content: space-between; border-bottom: 2px solid #111;
+               padding-bottom: 10px; margin-bottom: 16px; }
+  .a4 .meta { font-size: 12px; text-align: right; }
+  .a4 table { width: 100%; border-collapse: collapse; margin-bottom: 14px; }
+  .a4 th, .a4 td { padding: 6px 4px; border-bottom: 1px solid #ddd; font-size: 13px; }
+  .a4 .num { text-align: right; font-variant-numeric: tabular-nums; }
+  .a4 tfoot td { font-weight: 700; border-top: 2px solid #111; border-bottom: none;
+                 font-size: 16px; }
+  .a4 .foot { font-size: 11px; color: #444; border-top: 1px solid #ccc; padding-top: 8px;
+              margin-top: 18px; }
+
+  /* ---------- 80mm thermal ---------- */
+  .thermal { width: 80mm; padding: 4mm; box-sizing: border-box; font-size: 11px;
+             line-height: 1.35; }
+  .thermal .c { text-align: center; }
+  .thermal hr { border: none; border-top: 1px dashed #000; margin: 6px 0; }
+  .thermal table { width: 100%; border-collapse: collapse; }
+  .thermal td { padding: 1px 0; vertical-align: top; }
+  .thermal .num { text-align: right; white-space: nowrap; }
+  .thermal .total { font-size: 14px; font-weight: 700; }
+
+  .watermark { position: absolute; inset: 0; display: flex; align-items: center;
+               justify-content: center; pointer-events: none; }
+  .watermark span { font-size: 90px; font-weight: 800; color: rgba(190,0,0,.16);
+                    transform: rotate(-28deg); letter-spacing: 6px; border: 6px solid rgba(190,0,0,.16);
+                    padding: 6px 26px; border-radius: 10px; }
+  .thermal .watermark span { font-size: 46px; }
+
+  @media print {
+    body { background: #fff; padding: 0; }
+    .bar { display: none; }
+    .sheet { box-shadow: none; margin: 0; }
+    .a4 { width: auto; min-height: 0; padding: 12mm; }
+    .thermal { width: 72mm; padding: 2mm; }
+    /* Keep the watermark: it is the whole point of a duplicate. */
+    .watermark span { color: rgba(190,0,0,.22); -webkit-print-color-adjust: exact;
+                      print-color-adjust: exact; }
+  }
+  @page { margin: 8mm; }
+</style>
+</head>
+<body>
+<div class="bar">
+  <strong>{{ business.name }}</strong>
+  <a href="#" onclick="window.print();return false;">Print / Save as PDF</a>
+  <a href="{% url 'billing:invoice-detail' invoice.pk %}">Back to {{ invoice.number }}</a>
+</div>
+
+{% if layout == "thermal" %}
+  <div class="sheet thermal">
+    {% if is_duplicate %}<div class="watermark"><span>DUPLICATE</span></div>{% endif %}
+    <p class="c"><strong>{{ business.name }}</strong></p>
+    {% for line in business.lines %}<p class="c">{{ line }}</p>{% endfor %}
+    <hr>
+    <p class="c">{{ invoice.get_status_display|upper }}</p>
+    <table>
+      <tr><td>No.</td><td class="num">{{ invoice.number }}</td></tr>
+      <tr><td>Date</td><td class="num">{{ printed_at|date:"Y-m-d H:i" }}</td></tr>
+      {% if invoice.customer_name %}<tr><td>Customer</td><td class="num">{{ invoice.customer_name }}</td></tr>{% endif %}
+      {% if invoice.mpesa_receipt %}<tr><td>M-Pesa</td><td class="num">{{ invoice.mpesa_receipt }}</td></tr>{% endif %}
+    </table>
+    <hr>
+    <table>
+      {% for item in items %}
+        <tr>
+          <td>{{ item.description }}<br><span style="font-size:10px;">{{ item.qty }} x {{ item.unit_price|floatformat:2 }}</span></td>
+          <td class="num">{{ item.line_total|floatformat:2 }}</td>
+        </tr>
+      {% endfor %}
+    </table>
+    <hr>
+    <table>
+      <tr class="total"><td>TOTAL</td><td class="num">{{ invoice.total|floatformat:2 }}</td></tr>
+      <tr><td>Paid by</td><td class="num">{{ invoice.get_payment_method_display }}</td></tr>
+    </table>
+    <hr>
+    <p class="c">{{ business.footer }}</p>
+    {% if is_duplicate %}<p class="c" style="font-weight:700;">*** DUPLICATE ***</p>{% endif %}
+  </div>
+{% else %}
+  <div class="sheet a4">
+    {% if is_duplicate %}<div class="watermark"><span>DUPLICATE</span></div>{% endif %}
+    <div class="heads">
+      <div class="biz">
+        <h1>{{ business.name }}</h1>
+        {% for line in business.lines %}<div>{{ line }}</div>{% endfor %}
+      </div>
+      <div class="meta">
+        <div><strong>{% if invoice.status == "paid" or invoice.source_payment_id %}RECEIPT{% else %}INVOICE{% endif %}</strong></div>
+        <div>{{ invoice.number }}</div>
+        <div>{{ printed_at|date:"Y-m-d H:i" }}</div>
+        <div>Status: {{ invoice.get_status_display }}</div>
+      </div>
+    </div>
+
+    <table>
+      <tr>
+        <td style="width:50%;">
+          <strong>Billed to</strong><br>
+          {{ invoice.customer_name|default:"Walk-in customer" }}
+          {% if invoice.customer_phone %}<br>{{ invoice.customer_phone }}{% endif %}
+        </td>
+        <td style="width:50%;">
+          <strong>Payment</strong><br>
+          Method: {{ invoice.get_payment_method_display }}
+          {% if invoice.mpesa_receipt %}<br>M-Pesa receipt: {{ invoice.mpesa_receipt }}{% endif %}
+          {% if invoice.paid_at %}<br>Paid: {{ invoice.paid_at|date:"Y-m-d H:i" }}{% endif %}
+          {% if invoice.issued_at %}<br>Issued: {{ invoice.issued_at|date:"Y-m-d H:i" }}{% endif %}
+        </td>
+      </tr>
+    </table>
+
+    <table>
+      <thead>
+        <tr><th>Description</th><th class="num">Qty</th><th class="num">Unit price</th><th class="num">Amount</th></tr>
+      </thead>
+      <tbody>
+        {% for item in items %}
+          <tr><td>{{ item.description }}</td><td class="num">{{ item.qty }}</td>
+              <td class="num">{{ item.unit_price|floatformat:2 }}</td>
+              <td class="num">{{ item.line_total|floatformat:2 }}</td></tr>
+        {% endfor %}
+      </tbody>
+      <tfoot>
+        <tr><td colspan="3">TOTAL KES</td><td class="num">{{ invoice.total|floatformat:2 }}</td></tr>
+      </tfoot>
+    </table>
+
+    {% if invoice.notes %}<p><strong>Notes:</strong> {{ invoice.notes|linebreaksbr }}</p>{% endif %}
+    {% if invoice.status == "void" %}
+      <p class="foot"><strong>VOID</strong> {{ invoice.voided_at|date:"Y-m-d H:i" }} by
+        {{ invoice.voided_by|default:"system" }}: {{ invoice.void_reason }}</p>
+    {% endif %}
+    <p class="foot">{{ business.footer }}
+      {% if is_duplicate %}<strong>*** DUPLICATE REPRINT ***</strong>{% endif %}
+    </p>
+  </div>
+{% endif %}
+</body>
+</html>

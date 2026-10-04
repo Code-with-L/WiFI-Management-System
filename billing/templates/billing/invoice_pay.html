@@ -1,0 +1,16 @@
+{% extends "admin/base_site.html" %}
+{% block content %}
+{% include "billing/_style.html" %}
+
+<div class="billing-bar">
+  <h1>Mark {{ invoice.number }} paid</h1>
+  <span class="totals">KES {{ invoice.total|floatformat:2 }}</span>
+</div>
+
+<form method="post">
+  {% csrf_token %}
+  {{ form.as_p }}
+  <button class="btn btn-primary" type="submit">Confirm payment</button>
+  <a class="btn" href="{% url 'billing:invoice-detail' invoice.pk %}">Cancel</a>
+</form>
+{% endblock %}

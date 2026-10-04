@@ -1,0 +1,108 @@
+{% extends "admin/base_site.html" %}
+{% block content %}
+{% include "billing/_style.html" %}
+
+<div class="billing-bar">
+  <h1>{{ invoice.number }}</h1>
+  <span class="status status-{{ invoice.status }}">{{ invoice.get_status_display }}</span>
+  <span class="totals">KES {{ invoice.total|floatformat:2 }}</span>
+</div>
+
+{% if invoice.status == "void" %}
+  <p class="status status-void">
+    Voided {{ invoice.voided_at|date:"Y-m-d H:i" }} by {{ invoice.voided_by|default:"system" }}:
+    {{ invoice.void_reason }}
+  </p>
+{% endif %}
+
+<table class="billing">
+  <thead>
+    <tr><th>Description</th><th class="num">Qty</th><th class="num">Unit</th><th class="num">Line total</th></tr>
+  </thead>
+  <tbody>
+    {% for item in items %}
+      <tr>
+        <td>{{ item.description }}
+          {% if item.product %}<div class="muted">product</div>{% endif %}
+          {% if item.package %}<div class="muted">package</div>{% endif %}
+        </td>
+        <td class="num">{{ item.qty }}</td>
+        <td class="num">{{ item.unit_price|floatformat:2 }}</td>
+        <td class="num">{{ item.line_total|floatformat:2 }}</td>
+      </tr>
+    {% endfor %}
+  </tbody>
+  <tfoot>
+    <tr><td colspan="3">Total</td><td class="num">{{ invoice.total|floatformat:2 }}</td></tr>
+  </tfoot>
+</table>
+
+<table class="billing">
+  <tr><th>Customer</th><td>{{ invoice.customer_name|default:"-" }}
+      {% if invoice.customer_phone %}<div class="muted">{{ invoice.customer_phone }}</div>{% endif %}</td></tr>
+  <tr><th>Payment method</th><td>{{ invoice.get_payment_method_display }}</td></tr>
+  {% if invoice.mpesa_receipt %}<tr><th>M-Pesa receipt</th><td>{{ invoice.mpesa_receipt }}</td></tr>{% endif %}
+  <tr><th>Source</th><td>{% if invoice.source_payment_id %}M-Pesa package payment #{{ invoice.source_payment_id }}{% else %}Counter sale{% endif %}</td></tr>
+  <tr><th>Raised by</th><td>{{ invoice.created_by|default:"system" }} on {{ invoice.created_at|date:"Y-m-d H:i" }}</td></tr>
+  {% if invoice.issued_at %}<tr><th>Issued</th><td>{{ invoice.issued_at|date:"Y-m-d H:i" }}</td></tr>{% endif %}
+  {% if invoice.paid_at %}<tr><th>Paid</th><td>{{ invoice.paid_at|date:"Y-m-d H:i" }}</td></tr>{% endif %}
+  {% if invoice.notes %}<tr><th>Notes</th><td>{{ invoice.notes|linebreaksbr }}</td></tr>{% endif %}
+</table>
+
+<div class="billing-bar">
+  {% if invoice.is_editable %}
+    <a class="btn" href="{% url 'billing:invoice-edit' invoice.pk %}">Edit</a>
+    <form method="post" action="{% url 'billing:invoice-issue' invoice.pk %}" style="display:inline">
+      {% csrf_token %}
+      <button class="btn btn-primary" type="submit">Issue</button>
+    </form>
+    <form method="post" action="{% url 'billing:invoice-delete' invoice.pk %}" style="display:inline">
+      {% csrf_token %}
+      <button class="btn btn-danger" type="submit">Delete draft</button>
+    </form>
+  {% endif %}
+  {% if invoice.status == "issued" %}
+    <a class="btn btn-primary" href="{% url 'billing:invoice-pay' invoice.pk %}">Mark paid</a>
+  {% endif %}
+  {% if invoice.is_editable or invoice.status == "issued" or invoice.status == "paid" %}
+    <a class="btn" href="{% url 'billing:invoice-print' invoice.pk %}?layout=a4">Print A4</a>
+    <a class="btn" href="{% url 'billing:invoice-print' invoice.pk %}?layout=thermal">Print 80mm</a>
+    <a class="btn" href="{% url 'billing:invoice-print' invoice.pk %}?layout=thermal&duplicate=1">Duplicate 80mm</a>
+  {% endif %}
+  {% if can_void and invoice.can_be_voided %}
+    <a class="btn btn-danger" href="{% url 'billing:invoice-void' invoice.pk %}">Void</a>
+  {% endif %}
+</div>
+
+<div class="grid-2">
+  <div>
+    <h2>Recent prints</h2>
+    <table class="billing">
+      <thead><tr><th>When</th><th>Who</th><th>Layout</th><th>Kind</th></tr></thead>
+      <tbody>
+        {% for p in prints %}
+          <tr><td>{{ p.printed_at|date:"Y-m-d H:i:s" }}</td><td>{{ p.user|default:"-" }}</td>
+              <td>{{ p.get_layout_display }}</td>
+              <td>{% if p.is_duplicate %}<strong>duplicate</strong>{% else %}original{% endif %}</td></tr>
+        {% empty %}
+          <tr><td colspan="4" class="muted">Not printed yet.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <div>
+    <h2>History</h2>
+    <table class="billing">
+      <thead><tr><th>When</th><th>Action</th><th>Who</th></tr></thead>
+      <tbody>
+        {% for entry in audit %}
+          <tr><td>{{ entry.created_at|date:"Y-m-d H:i:s" }}</td><td>{{ entry.get_action_display }}</td>
+              <td>{{ entry.actor|default:"system" }}</td></tr>
+        {% empty %}
+          <tr><td colspan="3" class="muted">No history yet.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}

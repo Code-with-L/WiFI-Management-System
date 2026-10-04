@@ -1,4 +1,4 @@
-﻿# Continuous integration for the hotspot billing app.
+# Continuous integration for the hotspot billing app.
 #
 # Runs on every push to main, every pull request, and on demand.
 # The database and cache credentials below are throwaway values that only ever
@@ -123,7 +123,7 @@ jobs:
           fi
           exit $STATUS
         env:
-          EXPECTED_MIN_TESTS: 322
+          EXPECTED_MIN_TESTS: 476
 
   docker-build:
     name: Docker image builds

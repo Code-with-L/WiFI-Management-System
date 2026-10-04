@@ -432,6 +432,86 @@ ever contains what it needs to serve requests.
 - **Model factories or mocking libraries.** Tests build model instances
   directly, which keeps them readable at this size.
 
+## Billing and invoicing
+
+Counter sales (routers, cables, printed vouchers, installation) are invoiced
+through the `billing` app at **`/billing/`**. Every successful M-Pesa package
+payment also gets a paid receipt automatically, so the ledger covers both channels.
+
+### Who may do what
+
+| Group | Can |
+| --- | --- |
+| **Cashier** | create, edit, issue and print invoices; record payment |
+| **Manager** | everything above, plus voiding, products, and the revenue reports |
+
+Both groups are created by a data migration and their permissions are assigned
+after Django has created the permission rows. Every screen is staff-only *and*
+group-checked; a staff user in neither group can see nothing. Superusers pass.
+
+### Money rules
+
+- **Nothing issued or paid is ever deleted.** Drafts are hard-deleted; anything
+  else is *voided* with a required reason, recorded with who and when. Voiding
+  returns any stock the issue took.
+- **Prices are snapshotted.** A line keeps its own description and price, so
+  editing a Product tomorrow cannot rewrite an invoice printed today. Issuing
+  freezes what is on the line rather than re-reading the product, because the
+  customer was quoted the number on screen.
+- **Rounding:** every amount is a `Decimal` quantised to 2dp, `ROUND_HALF_UP`. A
+  line is rounded once from `qty x unit price`, and the invoice total is the sum
+  of the already-rounded lines, so the printed lines always add up to the printed
+  total. No float ever touches a price.
+- **Numbers** are `INV-<year>-<6 digits>`, allocated from a counter row locked
+  with `SELECT ... FOR UPDATE`, so two cashiers issuing at the same moment cannot
+  collide.
+
+### Stock
+
+Set `track_stock` on a product to count it. Issuing decrements stock, is refused
+if there is not enough, and voiding puts it back exactly once.
+
+### Printing
+
+`/billing/invoice/<n>/print/?layout=a4` and `?layout=thermal` give an A4 invoice
+and an 80mm receipt. Add `&duplicate=1` for a reprint, which prints a DUPLICATE
+watermark and is logged — that is the copy someone might present twice. Every
+print writes a `PrintLog` with who, when and which layout.
+
+**PDF is print-to-PDF from the browser**, not a server-side library: the print
+stylesheet sets the paper width per layout and the browser's "Save as PDF" does
+the rest. A PDF dependency was not added because it could not be verified to
+install in the image from this environment, and an unverified dependency that
+breaks the Docker build is worse than a browser dialog.
+
+### M-Pesa receipts
+
+The hook lives in `billing`, not in the payment code: `payments` is an audit log
+and stays unaware of invoicing. It runs on `transaction.on_commit` and is
+idempotent per payment, enforced by a unique constraint on
+`Invoice.source_payment`.
+
+For payments that predate the app, or whose receipt failed to raise:
+
+```bash
+python manage.py backfill_invoices --dry-run
+python manage.py backfill_invoices
+```
+
+### Reports
+
+`/billing/reports/` defaults to this month and takes two dates, read as
+**Africa/Nairobi** days. It shows totals by day, by payment method and by source
+(M-Pesa packages vs counter sales), the top products and packages, and voided
+totals **separately** so they are never silently netted off. `?format=csv` exports
+the same figures. Everything is database aggregation; there are no per-row loops.
+
+### Audit
+
+`AuditLog` records creates, issues, voids, reprints, and price/stock/activation
+changes with who, when and what changed. It is read-only in the admin, and no
+code path updates or deletes an entry.
+
 ## Background jobs
 
 Scheduled work runs on Celery with the broker on Redis and the schedule stored in
@@ -621,6 +701,7 @@ Not implemented yet — deliberately, with no placeholder code:
 |-- dashboard/                staff dashboard: views, reporting queries, template
 |-- portal/                   customer portal: templates, vendored HTMX, plain CSS
 |-- jobs/                     Celery tasks, Redis lock, alerting, schedule seed
+|-- billing/                  invoices, receipts, stock, sales reports, audit log
 |-- radius/                   FreeRADIUS schema, sync services, accounting ingest
 |-- deploy/                   FreeRADIUS image, WireGuard, DB role, compose overlay
 |-- hotspot/                  Django project: settings, celery app, urls, wsgi/asgi

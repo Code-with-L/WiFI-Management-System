@@ -1,0 +1,33 @@
+{% comment %}
+Shared look for the billing screens. The admin stylesheet is enough for structure;
+these rules only add what a cashier needs: readable tables, right-aligned money,
+and buttons that are hard to hit by accident.
+{% endcomment %}
+<style>
+  .billing-bar { display: flex; gap: 10px; align-items: center; margin: 0 0 16px;
+                 flex-wrap: wrap; }
+  .billing-bar h1 { margin: 0; }
+  table.billing { background: #fff; border-collapse: collapse; width: 100%; margin-bottom: 18px; }
+  table.billing th, table.billing td { padding: 6px 10px; text-align: left;
+                                       border-bottom: 1px solid #eee; vertical-align: top; }
+  table.billing th { font-size: 11px; text-transform: uppercase; letter-spacing: .4px;
+                     color: #666; }
+  table.billing td.num, table.billing th.num { text-align: right;
+                                               font-variant-numeric: tabular-nums; }
+  table.billing tfoot td { font-weight: 700; border-top: 2px solid #ccc; }
+  .status { font-size: 11px; font-weight: 700; text-transform: uppercase;
+            letter-spacing: .4px; padding: 2px 7px; border-radius: 3px; }
+  .status-draft { background: #eee; color: #555; }
+  .status-issued { background: #fdf3d8; color: #8a6100; }
+  .status-paid { background: #e3f5e6; color: #187a1f; }
+  .status-void { background: #fbe3e3; color: #b00; }
+  .btn { display: inline-block; padding: 7px 14px; border-radius: 4px; border: 1px solid #ccc;
+         background: #fff; color: #333; text-decoration: none; font-size: 13px; cursor: pointer; }
+  .btn-primary { background: #0a7d3b; border-color: #0a7d3b; color: #fff; }
+  .btn-danger { background: #fff; border-color: #b00; color: #b00; }
+  .totals { margin-left: auto; font-size: 20px; font-weight: 700; }
+  .muted { color: #666; font-size: 12px; }
+  .grid-2 { display: flex; gap: 24px; flex-wrap: wrap; }
+  .grid-2 > * { flex: 1 1 320px; }
+  .messages li { border-radius: 4px; }
+</style>

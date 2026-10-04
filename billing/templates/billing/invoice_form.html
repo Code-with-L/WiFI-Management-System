@@ -1,0 +1,39 @@
+{% extends "admin/base_site.html" %}
+{% block content %}
+{% include "billing/_style.html" %}
+
+<div class="billing-bar">
+  <h1>{% if invoice %}Edit {{ invoice.number }}{% else %}New invoice{% endif %}</h1>
+  <a class="btn" href="{% url 'billing:invoice-list' %}">Back to invoices</a>
+</div>
+
+<p class="muted">
+  The number is allocated when the invoice is saved. Leave a line's price empty to
+  use the product's current price. Prices are frozen when the invoice is issued.
+</p>
+
+<form method="post">
+  {% csrf_token %}
+  {{ form.as_p }}
+  <h2>Lines</h2>
+  {{ formset.management_form }}
+  {% if formset.non_form_errors %}<ul class="errorlist">{% for e in formset.non_form_errors %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}
+  <table class="billing">
+    <thead>
+      <tr><th>Product</th><th>Description</th><th>Qty</th><th>Unit price</th><th>Delete?</th></tr>
+    </thead>
+    <tbody>
+      {% for f in formset %}
+        <tr>
+          <td>{{ f.product }}{{ f.id }}{{ f.product.errors }}</td>
+          <td>{{ f.description }}{{ f.description.errors }}</td>
+          <td>{{ f.qty }}{{ f.qty.errors }}</td>
+          <td>{{ f.unit_price }}{{ f.unit_price.errors }}</td>
+          <td>{{ f.DELETE }}</td>
+        </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <button class="btn btn-primary" type="submit">Save draft</button>
+</form>
+{% endblock %}

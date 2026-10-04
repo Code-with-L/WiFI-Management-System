@@ -1,0 +1,55 @@
+{% extends "admin/base_site.html" %}
+{% block content %}
+{% include "billing/_style.html" %}
+
+<div class="billing-bar">
+  <h1>Invoices</h1>
+  <a class="btn btn-primary" href="{% url 'billing:invoice-create' %}">New invoice</a>
+  <a class="btn" href="{% url 'billing:report' %}">Sales report</a>
+  <a class="btn" href="{% url 'billing:product-list' %}">Products</a>
+</div>
+
+<form method="get" style="margin-bottom:14px;">
+  <input type="text" name="q" value="{{ query }}" placeholder="Search by number"
+         style="padding:7px;border:1px solid #ccc;border-radius:4px;">
+  <select name="status" style="padding:7px;border:1px solid #ccc;border-radius:4px;">
+    <option value="">All statuses</option>
+    {% for value, label in statuses %}
+      <option value="{{ value }}" {% if value == selected_status %}selected{% endif %}>{{ label }}</option>
+    {% endfor %}
+  </select>
+  <button class="btn" type="submit">Filter</button>
+</form>
+
+<table class="billing">
+  <thead>
+    <tr>
+      <th>Number</th><th>Status</th><th>Customer</th><th>Source</th>
+      <th>Method</th><th class="num">Total</th><th>Issued</th><th></th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for invoice in invoices %}
+      <tr>
+        <td><a href="{% url 'billing:invoice-detail' invoice.pk %}"><strong>{{ invoice.number }}</strong></a></td>
+        <td><span class="status status-{{ invoice.status }}">{{ invoice.get_status_display }}</span></td>
+        <td>{{ invoice.customer_name|default:"-" }}
+          {% if invoice.customer_phone %}<div class="muted">{{ invoice.customer_phone }}</div>{% endif %}
+        </td>
+        <td>{% if invoice.source_payment_id %}M-Pesa{% else %}Counter{% endif %}</td>
+        <td>{{ invoice.get_payment_method_display }}</td>
+        <td class="num">KES {{ invoice.total|floatformat:2 }}</td>
+        <td>{% if invoice.issued_at %}{{ invoice.issued_at|date:"Y-m-d H:i" }}{% else %}-{% endif %}</td>
+        <td>
+          <a class="btn" href="{% url 'billing:invoice-print' invoice.pk %}">Print</a>
+          {% if can_void and invoice.can_be_voided %}
+            <a class="btn btn-danger" href="{% url 'billing:invoice-void' invoice.pk %}">Void</a>
+          {% endif %}
+        </td>
+      </tr>
+    {% empty %}
+      <tr><td colspan="8" class="muted">No invoices yet.</td></tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endblock %}

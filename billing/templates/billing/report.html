@@ -1,0 +1,114 @@
+{% extends "admin/base_site.html" %}
+{% block content %}
+{% include "billing/_style.html" %}
+
+<div class="billing-bar">
+  <h1>Sales report</h1>
+  <a class="btn" href="{% url 'billing:invoice-list' %}">Invoices</a>
+</div>
+
+<form method="get" style="margin-bottom:16px;">
+  <label>From <input type="date" name="start" value="{{ start|date:'Y-m-d' }}"
+         style="padding:6px;border:1px solid #ccc;border-radius:4px;"></label>
+  <label>To <input type="date" name="end" value="{{ end|date:'Y-m-d' }}"
+         style="padding:6px;border:1px solid #ccc;border-radius:4px;"></label>
+  <button class="btn btn-primary" type="submit">Show</button>
+  <a class="btn" href="?start={{ start|date:'Y-m-d' }}&amp;end={{ end|date:'Y-m-d' }}&amp;format=csv">Download CSV</a>
+  <span class="muted">Dates are Africa/Nairobi days.</span>
+</form>
+
+<ul class="stats billing">
+  <li><div class="label">Sales</div><div class="value">KES {{ total|floatformat:2 }}</div>
+      <div class="muted">{{ count }} invoice{{ count|pluralize }}</div></li>
+  <li><div class="label">Voided (excluded)</div><div class="value">KES {{ void_total|floatformat:2 }}</div>
+      <div class="muted">{{ void_count }} voided</div></li>
+  <li><div class="label">Invoices in range</div><div class="value">{{ invoice_count }}</div></li>
+  <li><div class="label">Drafts (not sales)</div><div class="value">{{ draft_count }}</div></li>
+</ul>
+
+<div class="grid-2">
+  <div>
+    <h2>By day</h2>
+    <table class="billing">
+      <thead><tr><th>Date</th><th class="num">Invoices</th><th class="num">Total</th></tr></thead>
+      <tbody>
+        {% for row in by_day %}
+          <tr><td>{{ row.day|date:"Y-m-d" }}{% if row.day == today %} <strong>(today)</strong>{% endif %}</td>
+              <td class="num">{{ row.count }}</td><td class="num">{{ row.total|floatformat:2 }}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <div>
+    <h2>By payment method</h2>
+    <table class="billing">
+      <thead><tr><th>Method</th><th class="num">Count</th><th class="num">Total</th></tr></thead>
+      <tbody>
+        {% for row in method_rows %}
+          <tr><td>{{ row.label }}</td>
+              <td class="num">{{ row.count }}</td><td class="num">{{ row.total|floatformat:2 }}</td></tr>
+        {% empty %}
+          <tr><td colspan="3" class="muted">No sales in this range.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+
+    <h2>By source</h2>
+    <table class="billing">
+      <thead><tr><th>Source</th><th class="num">Count</th><th class="num">Total</th></tr></thead>
+      <tbody>
+        {% for row in source_rows %}
+          <tr><td>{{ row.label }}</td><td class="num">{{ row.count }}</td>
+              <td class="num">{{ row.total|floatformat:2 }}</td></tr>
+        {% empty %}
+          <tr><td colspan="3" class="muted">No sales in this range.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<div class="grid-2">
+  <div>
+    <h2>Top products</h2>
+    <table class="billing">
+      <thead><tr><th>Product</th><th class="num">Qty</th><th class="num">Total</th></tr></thead>
+      <tbody>
+        {% for row in top_products %}
+          <tr><td>{{ row.product__name }}</td><td class="num">{{ row.qty }}</td>
+              <td class="num">{{ row.total|floatformat:2 }}</td></tr>
+        {% empty %}
+          <tr><td colspan="3" class="muted">None sold in this range.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <div>
+    <h2>Top packages</h2>
+    <table class="billing">
+      <thead><tr><th>Package</th><th class="num">Qty</th><th class="num">Total</th></tr></thead>
+      <tbody>
+        {% for row in top_packages %}
+          <tr><td>{{ row.package__name }}</td><td class="num">{{ row.qty }}</td>
+              <td class="num">{{ row.total|floatformat:2 }}</td></tr>
+        {% empty %}
+          <tr><td colspan="3" class="muted">None sold in this range.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+
+    {% if top_other %}
+      <h2>Other lines</h2>
+      <table class="billing">
+        <thead><tr><th>Description</th><th class="num">Qty</th><th class="num">Total</th></tr></thead>
+        <tbody>
+          {% for row in top_other %}
+            <tr><td>{{ row.description }}</td><td class="num">{{ row.qty }}</td>
+                <td class="num">{{ row.total|floatformat:2 }}</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

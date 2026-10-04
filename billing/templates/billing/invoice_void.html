@@ -1,0 +1,22 @@
+{% extends "admin/base_site.html" %}
+{% block content %}
+{% include "billing/_style.html" %}
+
+<div class="billing-bar">
+  <h1>Void {{ invoice.number }}</h1>
+  <span class="totals">KES {{ invoice.total|floatformat:2 }}</span>
+</div>
+
+<p>
+  Voiding keeps the invoice in the ledger and marks it cancelled. It cannot be
+  undone, so a reason is required and recorded with your name and the time.
+  {% if invoice.stock_applied %}Any stock taken when this was issued will be returned.{% endif %}
+</p>
+
+<form method="post">
+  {% csrf_token %}
+  {{ form.as_p }}
+  <button class="btn btn-danger" type="submit">Void this invoice</button>
+  <a class="btn" href="{% url 'billing:invoice-detail' invoice.pk %}">Cancel</a>
+</form>
+{% endblock %}

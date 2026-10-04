@@ -43,6 +43,12 @@
   <h1>Dashboard</h1>
   <p>Successful payments only. Generated at {{ generated_at|date:"Y-m-d H:i" }}.</p>
 
+  <p style="margin-top:-4px;">
+    <a href="{% url 'billing:invoice-list' %}">Invoices</a> &middot;
+    <a href="{% url 'billing:report' %}">Sales report</a> &middot;
+    <a href="{% url 'billing:product-list' %}">Products</a>
+  </p>
+
   {# System health: background jobs and anything queued waiting on a human. #}
   <div class="health{% if not system_health.heartbeat_ok %} bad{% endif %}">
     <h2 style="margin-top:0;">

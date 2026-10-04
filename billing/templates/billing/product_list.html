@@ -1,0 +1,34 @@
+{% extends "admin/base_site.html" %}
+{% block content %}
+{% include "billing/_style.html" %}
+
+<div class="billing-bar">
+  <h1>Products</h1>
+  <a class="btn btn-primary" href="{% url 'admin:billing_product_add' %}">Add product</a>
+  <a class="btn" href="{% url 'billing:invoice-list' %}">Invoices</a>
+</div>
+
+<form method="get" style="margin-bottom:14px;">
+  <input type="text" name="q" value="{{ query }}" placeholder="Search products"
+         style="padding:7px;border:1px solid #ccc;border-radius:4px;">
+  <button class="btn" type="submit">Search</button>
+</form>
+
+<table class="billing">
+  <thead><tr><th>Name</th><th>SKU</th><th class="num">Unit price</th><th>Stock</th><th>State</th></tr></thead>
+  <tbody>
+    {% for product in products %}
+      <tr>
+        <td><a href="{% url 'admin:billing_product_change' product.pk %}">{{ product.name }}</a></td>
+        <td>{{ product.sku|default:"-" }}</td>
+        <td class="num">{{ product.unit_price|floatformat:2 }}</td>
+        <td>{% if product.track_stock %}{{ product.stock_qty|default:0 }}{% else %}<span class="muted">not tracked</span>{% endif %}</td>
+        <td>{% if product.is_active %}<span class="status status-paid">active</span>
+            {% else %}<span class="status status-draft">inactive</span>{% endif %}</td>
+      </tr>
+    {% empty %}
+      <tr><td colspan="5" class="muted">No products yet.</td></tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endblock %}

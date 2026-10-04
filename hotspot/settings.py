@@ -82,6 +82,9 @@ INSTALLED_APPS = [
     # data migration can write the default schedule.
     "django_celery_beat",
     "jobs.apps.JobsConfig",
+    # Billing. After jobs, because its M-Pesa receipt hook listens to payments
+    # and must be registered once the app registry is ready.
+    "billing.apps.BillingConfig",
     # FreeRADIUS tables + sync. Placed last: its ready() hooks post_save on
     # Voucher/Customer/Package and must not interfere with the apps above.
     "radius.apps.RadiusConfig",
@@ -200,6 +203,18 @@ CELERY_TASK_DEFAULT_QUEUE = "default"
 # the alert job logs a warning instead of sending anything.
 ALERT_EMAIL_TO = env("ALERT_EMAIL_TO", "")
 DEFAULT_FROM_EMAIL = env("DEFAULT_FROM_EMAIL", "hotspot@localhost")
+
+# ---------------------------------------------------------------------------
+# Billing - what is printed on invoices and receipts
+# ---------------------------------------------------------------------------
+# Only the name is required. A missing address or KRA PIN must not stop a cashier
+# printing a receipt, so billing.conf falls back to a sensible default.
+BILLING_BUSINESS_NAME = env("BILLING_BUSINESS_NAME", "Wi-Fi Hotspot")
+BILLING_ADDRESS = env("BILLING_ADDRESS", "")
+BILLING_PHONE = env("BILLING_PHONE", "")
+# Optional. Kenyan tax invoices quote the KRA PIN.
+BILLING_KRA_PIN = env("BILLING_KRA_PIN", "")
+BILLING_FOOTER_NOTE = env("BILLING_FOOTER_NOTE", "Thank you for your business.")
 
 # ---------------------------------------------------------------------------
 # Auth
