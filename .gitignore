@@ -17,3 +17,10 @@ venv/
 .idea/
 .vscode/
 .DS_Store
+
+# Backups
+# Database dumps must never be committed: they contain the full payment ledger,
+# customer phone numbers and voucher codes.
+/deploy/backups/
+*.dump
+*.dump.tmp

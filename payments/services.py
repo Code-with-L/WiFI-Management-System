@@ -243,10 +243,10 @@ def _settle_success(payment, metadata):
         payment.save()
         voucher = _issue_voucher(payment)
         logger.warning(
-            "Payment %s settled via STK query without metadata; voucher %s "
+            "Payment %s settled via STK query without metadata; voucher id %s "
             "issued and flagged for review",
             payment.pk,
-            voucher.code,
+            voucher.pk,
         )
         return payment
 
@@ -285,7 +285,7 @@ def _settle_success(payment, metadata):
     payment.status = Payment.Status.SUCCESS
     payment.save()
     voucher = _issue_voucher(payment)
-    logger.info("Payment %s confirmed, voucher %s issued", payment.pk, voucher.code)
+    logger.info("Payment %s confirmed, voucher id %s issued", payment.pk, voucher.pk)
     return payment
 
 

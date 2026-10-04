@@ -13,6 +13,7 @@ from decimal import Decimal
 from django.conf import settings
 from django.core.validators import MinValueValidator
 from django.db import models
+from django.db.models import Q
 from django.utils import timezone
 
 from core.models import TimeStampedModel
@@ -229,11 +230,29 @@ class InvoiceItem(TimeStampedModel):
         max_length=200,
         help_text="Snapshot of what was sold, as printed.")
     qty = models.PositiveIntegerField(default=1, validators=[MinValueValidator(1)])
-    unit_price = models.DecimalField(max_digits=10, decimal_places=2)
+    unit_price = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        # A negative price is never legitimate: it produced an invoice that
+        # either totalled below zero and netted off reported revenue, or paid
+        # money back. Enforced here, on the form, in set_lines() and by a
+        # database CHECK constraint.
+        validators=[MinValueValidator(Decimal("0.00"))],
+    )
     line_total = models.DecimalField(max_digits=12, decimal_places=2, default=ZERO)
 
     class Meta:
         ordering = ["id"]
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(unit_price__gte=Decimal("0.00")),
+                name="billing_item_unit_price_non_negative",
+            ),
+            models.CheckConstraint(
+                condition=Q(line_total__gte=Decimal("0.00")),
+                name="billing_item_line_total_non_negative",
+            ),
+        ]
         indexes = [
             models.Index(fields=["invoice"], name="billing_item_invoice_idx"),
             models.Index(fields=["product"], name="billing_item_product_idx"),

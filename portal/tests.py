@@ -4,6 +4,7 @@ M-Pesa is mocked at the service boundary so the whole purchase flow is testable
 offline. Nothing here contacts Safaricom.
 """
 
+import re
 from datetime import timedelta
 from decimal import Decimal
 from unittest.mock import patch
@@ -723,21 +724,40 @@ class RecoverVoucherTests(TestCase):
     def step_one(self, phone=PHONE):
         return self.client.post(reverse("portal:recover"), {"phone": phone})
 
-    def test_step_one_masks_the_code(self):
+    def test_step_one_reveals_nothing_about_the_code(self):
+        # Step 1 must not disclose any part of the code. It used to render the
+        # last four characters for a known number and a different template
+        # branch for an unknown one, which was an unauthenticated enumeration
+        # oracle that also handed over a third of the bearer token.
         response = self.step_one()
         self.assertEqual(response.status_code, 200)
         html = response.content.decode()
         masked = services.mask_voucher_code(self.payment.voucher.code)
-        self.assertIn(masked, html)
         self.assertEqual(masked, "****" + self.payment.voucher.code[-4:])
-        # The full code is nowhere on the page.
+        self.assertNotIn(masked, html)
         self.assertNotIn(self.payment.voucher.code, html)
+        # No part of it at all.
+        self.assertNotIn(self.payment.voucher.code[-4:], html)
 
     def test_step_one_is_identical_for_an_unknown_number(self):
         html = self.step_one(phone="0799999999").content.decode()
         self.assertNotIn("****", html)
         # No hint that this number has never paid.
         self.assertNotIn("no code", html.lower())
+
+    def test_step_one_hit_and_miss_render_the_same_shape(self):
+        """The two responses must be indistinguishable, not merely both 200."""
+        hit = self.step_one().content.decode()
+        self.client.cookies.clear()
+        miss = self.step_one(phone="0799999999").content.decode()
+
+        def normalise(html):
+            # The CSRF token is per-response by design; everything else that
+            # differs would be the leak.
+            html = re.sub(r'name="csrfmiddlewaretoken" value="[^"]+"', "CSRF", html)
+            return re.sub(r"\s+", " ", html).strip()
+
+        self.assertEqual(normalise(hit), normalise(miss))
 
     def test_reveal_requires_the_right_receipt(self):
         self.step_one()

@@ -671,28 +671,148 @@ limits — runs offline.
 
 ## Status
 
-Implemented:
+Implemented and tested:
 
 - Package catalogue with the `seed_packages` command
 - Customer, voucher, payment and session models with admin interfaces
 - Bulk voucher generation, revocation, customer blocking
 - Staff dashboard with revenue reporting
 - M-Pesa Daraja STK Push: initiation, callbacks, reconciliation, rate limiting
+- Voucher redemption and the lost-code recovery flow in the customer portal
+- FreeRADIUS integration: `radcheck`/`radusergroup` sync, device authorization,
+  accounting ingest into `SessionLog`, machine-readable reject reasons, and
+  CoA disconnect for expired, revoked and over-quota vouchers
+- Background jobs: reconciliation, expiry, accounting ingest, stale-session
+  cleanup, alerting and a heartbeat health panel
+- Billing: invoices, sequential numbering, stock, A4/thermal printing, M-Pesa
+  receipts, sales reports with CSV export, and an append-only audit log
 
-Not implemented yet — deliberately, with no placeholder code:
+## Backup and restore
 
-- **Voucher redemption.** `Voucher.activate()` does not exist; a voucher is
-  currently issued already-active by the payment flow, but nothing consumes a
-  code yet.
-- **RADIUS / CoovaChilli integration.** No packet handling, no device
-  authorization, no accounting. This is what will actually grant bandwidth when
-  a code is redeemed.
+**There is no automatic backup.** The `pgdata` volume is the only copy of the
+payment ledger, the voucher ledger, the audit log and the FreeRADIUS tables. The
+pre-launch security audit found no backup mechanism of any kind in the project,
+so `deploy/backup.sh` was added as part of that work.
+
+```bash
+# One dump into deploy/backups/ (pruned to 14 days by default).
+deploy/backup.sh
+
+# Elsewhere, keeping longer.
+BACKUP_DIR=/mnt/backups BACKUP_DAYS=90 deploy/backup.sh
+```
+
+The script dumps in PostgreSQL's custom format, reads the table of contents back
+to prove the file is not corrupt, and only then moves it to its final name. It
+does **not** copy the dump off the machine — a backup on the same disk as the
+database is not a backup. Schedule it and copy `deploy/backups/` elsewhere:
+
+```bash
+# crontab -e
+17 3 * * *  /path/to/WiFi/deploy/backup.sh >> /var/log/hotspot-backup.log 2>&1
+```
+
+Restore:
+
+```bash
+docker compose stop web worker beat
+docker compose cp deploy/backups/hotspot-YYYY-MM-DD-HHMM.dump db:/tmp/r.dump
+docker compose exec -T db pg_restore -U hotspot -d hotspot \
+    --clean --if-exists --no-owner --no-acl /tmp/r.dump
+docker compose exec -T db rm -f /tmp/r.dump
+
+# Grants do not survive --clean. Without this, every hotspot login fails with
+# "permission denied for table radcheck".
+docker compose exec -T db psql -U hotspot -d hotspot -f /app/deploy/postgres/radius_role.sql
+
+docker compose start web worker beat
+```
+
+This was exercised end to end during the audit: a dump was taken from the running
+stack and restored into a scratch database, which came back with all 41 tables
+and zero errors or warnings. Re-run the drill after any change to the schema.
+
+## Pre-launch security checklist
+
+The pre-launch audit (see `billing/tests/test_security.py` for the regression
+tests behind each fixed finding) is done. These remain **production-only**
+actions that cannot be completed or verified from a development machine:
+
+- [ ] `DJANGO_DEBUG=False` and `DJANGO_SECURE_COOKIES=1` in the production `.env`.
+      Note that an *empty* value now correctly means "derive from DEBUG"; this
+      used to silently disable Secure cookies and HSTS.
+- [ ] `manage.py check --deploy` passes with the production settings.
+- [ ] Gunicorn is not reachable from the internet. The shipped compose file
+      publishes it on `0.0.0.0:8000`; behind a TLS proxy bind it to loopback
+      with `"127.0.0.1:8000:8000"` so only the proxy can reach it.
+- [ ] `DJANGO_TRUSTED_PROXY_IPS` is set to the proxy's own address, and the
+      proxy is configured to *set* (not append to) `X-Forwarded-For`. Left
+      empty on purpose when there is no proxy: the header is attacker-controlled
+      and trusting it defeats every rate limit.
+- [ ] `DJANGO_CSRF_TRUSTED_ORIGINS` covers the public origin.
+- [ ] `RADIUS_SHARED_SECRET` is set, is not the `.env.example` placeholder, and
+      matches the router. Without it every disconnect fails silently and
+      expired or over-quota customers keep their bandwidth.
+- [ ] `RADIUS_CHECK_CLIENT_NET` is **empty**. Set, it adds an accounting client
+      covering a whole CIDR with `require_message_authenticator=no`, letting
+      anything on the Docker network write forged `radacct` rows.
+- [ ] `MPESA_CALLBACK_SECRET` is a fresh 32+ character token registered in the
+      Daraja dashboard, and `MPESA_ALLOWED_CALLBACK_IPS` is filled in.
+- [ ] Redis has `--requirepass` and `--maxmemory 512mb --maxmemory-policy
+      allkeys-lru`. Sessions are cache-backed, so filling Redis takes down every
+      page at once, and no password means anything on the Docker bridge can
+      rewrite sessions and rate limits. The compose file does not set these.
+- [ ] `RATE_LIMIT` and `PURCHASE_RATE_LIMIT` values are sane for the shop.
+- [ ] Base images are pinned to digests, and the CI actions are pinned to commit
+      SHAs. CI is advisory only: there is no branch protection on the free plan.
+- [ ] Log shipping is configured and its access level is reviewed, because the
+      callback secret and payment status tokens are deliberately kept out of the
+      gunicorn access log and only ever written in redacted form.
+- [ ] A data retention schedule is agreed and `jobs.cleanup` extended to cover
+      `radacct`, `SessionLog` and `Payment.raw_callback`. Today only
+      `Radpostauth` is pruned (30 days); everything else is kept indefinitely,
+      which includes full phone numbers, MAC addresses and IP addresses.
+- [ ] Telegram alert token and chat ID are filled in, and a test alert is
+      received.
+- [ ] The restore drill above has been run on the production host.
+
+## Known limitations carried into production
+
+These were found by the audit, judged not to be Critical or High, and left in
+place deliberately. Each is a real weakness, not an oversight:
+
+- **`/dashboard/` is `is_staff`-only**, so a Cashier sees today's, this week's and
+  this month's takings plus a 30-day revenue series, even though
+  `billing.permissions.can_view_reports` says cashiers are kept out of revenue.
+  The boundary is also porous via `invoice_list`, which shows every invoice's
+  total. Decide deliberately whether cashiers may see takings, then make the
+  permission model and the dashboard agree.
+- **The redeem page returns a distinct message per failure reason** ("not valid"
+  vs "already used" vs "expired"), which is a code-existence oracle. It is now
+  rate limited, and the code space is far too large to enumerate, so this is
+  defence in depth rather than an open door.
+- **`POST /api/payments/initiate/` is unauthenticated and CSRF-exempt**, so
+  anyone can trigger an STK prompt to an arbitrary number. It is rate limited per
+  IP and per phone.
+- **`/admin/` is at a guessable path.**
+- **The Django app connects to PostgreSQL as a cluster superuser**, because the
+  official `postgres` image creates the bootstrap user as one. The `freeradius`
+  role is correctly least-privilege; the application role is not.
+- **`_restore_stock` reads the current `track_stock` flag** rather than
+  remembering what was actually deducted, so untracking a product between issue
+  and void silently loses the returned units.
+- **The revenue dashboard and the sales report disagree by design**: the
+  dashboard sums `Payment` rows, the report sums `Invoice` rows, and nothing
+  reconciles the two.
+- **`jobs.status` caches exception text with no expiry**, which can surface
+  internal detail on the dashboard.
 
 ## Project layout
 
 ```
 .
-|-- core/                     shared TimeStampedModel base and field validators
+|-- core/                     shared TimeStampedModel base and field validators,
+                              client-IP resolution, redacted request logging
 |-- packages/                 Package model, admin, seed_packages command
 |-- customers/                Customer model, admin, block/unblock actions
 |-- vouchers/                 Voucher model, code generation service, bulk admin
@@ -703,7 +823,8 @@ Not implemented yet — deliberately, with no placeholder code:
 |-- jobs/                     Celery tasks, Redis lock, alerting, schedule seed
 |-- billing/                  invoices, receipts, stock, sales reports, audit log
 |-- radius/                   FreeRADIUS schema, sync services, accounting ingest
-|-- deploy/                   FreeRADIUS image, WireGuard, DB role, compose overlay
+|-- deploy/                   FreeRADIUS image, WireGuard, DB role, backup.sh,
+                              compose overlay
 |-- hotspot/                  Django project: settings, celery app, urls, wsgi/asgi
 |-- .github/workflows/ci.yml  lint, checks + tests, docker build
 |-- Dockerfile                web image, runs as a non-root user

@@ -18,10 +18,11 @@ import json
 import logging
 
 from django.conf import settings
-from django.core.cache import cache
 from django.http import Http404, JsonResponse
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_http_methods
+
+from core.net import client_ip, rate_limited
 
 from .models import Payment
 from .services import (
@@ -34,27 +35,16 @@ from .services import (
 logger = logging.getLogger("payments.views")
 
 
-def _client_ip(request):
-    """Best-effort client IP, honouring one proxy hop."""
-    forwarded_for = request.META.get("HTTP_X_FORWARDED_FOR")
-    if forwarded_for:
-        return forwarded_for.split(",")[0].strip()
-    return request.META.get("REMOTE_ADDR", "unknown")
+def _phone_scope(raw_phone):
+    """Canonical form of a phone number for use in a rate-limit key."""
+    from django.core.exceptions import ValidationError
 
+    from core.validators import normalize_kenyan_phone
 
-def _rate_limited(key, limit, window_seconds):
-    """Fixed-window counter in the cache. True when the caller is over the limit.
-
-    Depends on a shared cache (Redis): with a per-process cache each gunicorn
-    worker would keep its own counter.
-    """
     try:
-        count = cache.incr(key)
-    except ValueError:
-        # Key absent or expired; start a fresh window.
-        cache.set(key, 1, timeout=window_seconds)
-        count = 1
-    return count > limit
+        return normalize_kenyan_phone(raw_phone)
+    except ValidationError:
+        return raw_phone or "unknown"
 
 
 @csrf_exempt
@@ -73,16 +63,23 @@ def initiate_payment_view(request):
     if not phone or not package_id:
         return JsonResponse({"error": "phone and package_id are required"}, status=400)
 
-    ip = _client_ip(request)
-    if _rate_limited(
+    # Normalise before keying. The raw body value let one MSISDN be spelled
+    # four ways ("0712...", "+254 712...", "254712...", "0712-...") to occupy
+    # four separate rate-limit buckets, so the per-phone limit could be walked
+    # straight around. An unparseable number falls back to the raw string so
+    # junk still counts towards the limit instead of getting a free pass.
+    phone_scope = _phone_scope(phone)
+
+    ip = client_ip(request)
+    if rate_limited(
         f"ratelimit:initiate:ip:{ip}",
         settings.PAYMENT_RATE_LIMIT_PER_IP,
         settings.PAYMENT_RATE_LIMIT_IP_WINDOW_SECONDS,
     ):
         return JsonResponse({"error": "Too many requests, please try again shortly"}, status=429)
 
-    if _rate_limited(
-        f"ratelimit:initiate:phone:{phone}",
+    if rate_limited(
+        f"ratelimit:initiate:phone:{phone_scope}",
         settings.PAYMENT_RATE_LIMIT_PER_PHONE,
         settings.PAYMENT_RATE_LIMIT_PHONE_WINDOW_SECONDS,
     ):
@@ -151,7 +148,7 @@ def mpesa_callback_view(request, secret):
 
     allowed_ips = settings.MPESA_ALLOWED_CALLBACK_IPS
     if allowed_ips:
-        ip = _client_ip(request)
+        ip = client_ip(request)
         if ip not in allowed_ips:
             logger.warning("Rejected M-Pesa callback from disallowed IP %s", ip)
             raise Http404

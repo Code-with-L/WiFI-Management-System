@@ -12,10 +12,11 @@ stored total from the lines, and issue() re-derives it after snapshotting.
 from decimal import Decimal
 
 from django.db import transaction
+from django.db.models import F
 from django.utils import timezone
 
 from . import numbers
-from .models import AuditLog, Invoice, InvoiceItem
+from .models import AuditLog, Invoice, InvoiceItem, Product
 from .money import ZERO, line_total, money
 
 
@@ -122,13 +123,24 @@ def set_lines(invoice, lines, *, actor=None):
         description = line.get("description")
         if not description:
             description = str(product or package or "Item")
+        qty = int(line.get("qty", 1))
+        unit_price = Decimal(unit_price)
+        # Guarded here as well as on the form and the model. `objects.create`
+        # does not run field validators, so without this any non-form caller
+        # (a management command, a Celery task, a future importer) could store a
+        # negative quantity -- which credits stock on issue -- or a negative
+        # price, which produces an invoice that pays out or nets off revenue.
+        if qty < 1:
+            raise BillingError(f"quantity must be at least 1, got {qty}")
+        if unit_price < ZERO:
+            raise BillingError(f"unit price cannot be negative, got {unit_price}")
         InvoiceItem.objects.create(
             invoice=invoice,
             product=product,
             package=package,
             description=description[:200],
-            qty=int(line.get("qty", 1)),
-            unit_price=Decimal(unit_price),
+            qty=qty,
+            unit_price=unit_price,
         )
     recalculate_totals(invoice)
     record_audit(AuditLog.Action.INVOICE_CREATE, actor=actor, obj=invoice,
@@ -161,52 +173,88 @@ def _snapshot(items):
 # --------------------------------------------------------------------------- stock
 
 
+def _stock_deltas(invoice):
+    """Total quantity to move, per tracked product.
+
+    Aggregated because an invoice may legitimately list the same product on more
+    than one line. Summing per line was wrong in two ways: each row got its own
+    Python copy of `stock_qty`, so two lines for one product both wrote the same
+    decremented value and only one unit ever came off the shelf; and the check
+    below tested the quantity line-by-line, so five single-unit lines passed
+    against a stock of five.
+    """
+    deltas = {}
+    rows = invoice.items.filter(product__isnull=False, product__track_stock=True)
+    for product_id, qty in rows.values_list("product_id", "qty"):
+        deltas[product_id] = deltas.get(product_id, 0) + qty
+    return deltas
+
+
 def _check_stock(invoice):
-    shortages = []
-    for item in invoice.items.select_related("product").all():
-        product = item.product
-        if product is None or not product.track_stock:
-            continue
-        have = product.stock_qty or 0
-        if have < item.qty:
-            shortages.append((product.name, item.qty, have))
+    deltas = _stock_deltas(invoice)
+    if not deltas:
+        return
+    products = Product.objects.filter(pk__in=deltas).values_list("pk", "name", "stock_qty")
+    levels = {}
+    for product_id, name, stock_qty in products:
+        levels[product_id] = (name, stock_qty or 0)
+    shortages = [
+        (levels.get(product_id, ("?", 0))[0], qty, levels.get(product_id, ("?", 0))[1])
+        for product_id, qty in deltas.items()
+        if levels.get(product_id, ("?", 0))[1] < qty
+    ]
     if shortages:
         raise InsufficientStock(shortages)
 
 
 def _apply_stock(invoice, *, actor=None):
-    """Decrement tracked stock. Returns True if anything moved."""
-    changed = False
-    for item in invoice.items.select_related("product").all():
-        product = item.product
-        if product is None or not product.track_stock:
-            continue
-        product.stock_qty = (product.stock_qty or 0) - item.qty
-        product.save(update_fields=["stock_qty", "updated_at"])
+    """Decrement tracked stock. Returns True if anything moved.
+
+    Each product is moved with a single conditional UPDATE
+    (`... WHERE stock_qty >= qty`) rather than a read-modify-write. Two reasons:
+    the old version lost updates when two cashiers issued at the same moment
+    (both read the same level, both wrote level-minus-one), and the guard in the
+    WHERE clause means the database itself refuses to oversell even if two
+    transactions somehow reach this point together.
+    """
+    deltas = _stock_deltas(invoice)
+    if not deltas:
+        return False
+
+    for product_id, qty in deltas.items():
+        updated = (
+            Product.objects
+            .filter(pk=product_id, stock_qty__gte=qty)
+            .update(stock_qty=F("stock_qty") - qty, updated_at=timezone.now())
+        )
+        if not updated:
+            # Someone else took the last unit between the check and here.
+            product = Product.objects.get(pk=product_id)
+            raise InsufficientStock([(product.name, qty, product.stock_qty or 0)])
+        after = Product.objects.get(pk=product_id)
         record_audit(
-            AuditLog.Action.STOCK_ADJUST, actor=actor, obj=product,
-            message=f"{item.qty} issued on {invoice.number}",
-            changes={"stock_qty": {"from": str(item.qty + (product.stock_qty or 0)),
-                                   "to": str(product.stock_qty)}})
-        changed = True
-    return changed
+            AuditLog.Action.STOCK_ADJUST, actor=actor, obj=after,
+            message=f"{qty} issued on {invoice.number}",
+            changes={"stock_qty": {"from": str((after.stock_qty or 0) + qty),
+                                   "to": str(after.stock_qty)}})
+    return True
 
 
 def _restore_stock(invoice, *, actor=None):
     """Give the units back. Safe to call twice: stock_applied guards it."""
     if not invoice.stock_applied:
         return False
-    for item in invoice.items.select_related("product").all():
-        product = item.product
-        if product is None or not product.track_stock:
-            continue
-        before = product.stock_qty or 0
-        product.stock_qty = before + item.qty
-        product.save(update_fields=["stock_qty", "updated_at"])
+
+    deltas = _stock_deltas(invoice)
+    for product_id, qty in deltas.items():
+        Product.objects.filter(pk=product_id).update(
+            stock_qty=F("stock_qty") + qty, updated_at=timezone.now())
+        after = Product.objects.get(pk=product_id)
         record_audit(
-            AuditLog.Action.STOCK_ADJUST, actor=actor, obj=product,
-            message=f"{item.qty} restored by voiding {invoice.number}",
-            changes={"stock_qty": {"from": str(before), "to": str(product.stock_qty)}})
+            AuditLog.Action.STOCK_ADJUST, actor=actor, obj=after,
+            message=f"{qty} restored by voiding {invoice.number}",
+            changes={"stock_qty": {"from": str((after.stock_qty or 0) - qty),
+                                   "to": str(after.stock_qty)}})
     invoice.stock_applied = False
     invoice.save(update_fields=["stock_applied", "updated_at"])
     return True
@@ -317,6 +365,12 @@ def issue_invoice(invoice, *, actor=None, now=None):
 @transaction.atomic
 def mark_paid(invoice, *, actor=None, now=None, payment_method=None, mpesa_receipt=None):
     """Settle an issued invoice."""
+    # Lock first, then validate, exactly as issue_invoice and void_invoice do.
+    # Reading the caller's copy let a manager's void and a cashier's "mark paid"
+    # race: the void restored the stock and committed, then this UPDATE stamped
+    # status=paid on the same row, leaving a refunded invoice reporting as paid
+    # revenue and printing as a receipt.
+    invoice = Invoice.objects.select_for_update().get(pk=invoice.pk)
     if invoice.status != Invoice.Status.ISSUED:
         raise InvalidTransition(
             f"{invoice.number} is {invoice.get_status_display()}; only an issued "

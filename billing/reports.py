@@ -11,6 +11,7 @@ that date's bucket rather than the previous UTC one.
 
 import csv
 import datetime as dt
+from decimal import Decimal, InvalidOperation
 
 from django.db.models import (
     Case,
@@ -172,6 +173,45 @@ def _fill_days(start, end, rows):
     return filled
 
 
+def _csv_safe(value):
+    """Neutralise a cell a spreadsheet would otherwise treat as a formula.
+
+    Excel, LibreOffice and Google Sheets all evaluate a cell that begins with
+    =, +, - or @. The `Other lines` and `Top products` sections carry
+    cashier-typed product names and free-text descriptions, so a low-privilege
+    cashier could plant a payload that fires when a *manager* opens the export.
+
+    Prefixing with an apostrophe is the standard remedy: it is what the
+    spreadsheet reads as "treat as text" and it does not alter the character
+    itself, so a legitimate negative number like -50.00 still reads correctly.
+    Leading whitespace and tabs are stripped first because spreadsheets ignore
+    them when deciding whether a cell is a formula.
+
+    Returns the value unchanged unless it actually needed neutralising, so
+    numbers and None keep their type for the caller.
+    """
+    if value is None:
+        return value
+    if not isinstance(value, str):
+        # Ints and Decimals never start with a formula character.
+        return value
+    stripped = value.lstrip(" \t\r\n")
+    if stripped[:1] not in {"=", "+", "-", "@"}:
+        return value
+    # A leading '-' on something that is just a number ("-50.00") is read as
+    # that number, not as a formula, so leave it alone. Only prefix when the
+    # cell is not plainly numeric.
+    try:
+        Decimal(stripped)
+    except (InvalidOperation, ValueError, TypeError):
+        return "'" + value
+    return value
+
+
+def _safe_row(row):
+    return [_csv_safe(cell) for cell in row]
+
+
 def report_csv(report):
     """CSV of the same figures, as a list of rows for csv.writer."""
     rows = [["Section", "Key", "Value", "Count"]]
@@ -191,7 +231,9 @@ def report_csv(report):
         rows.append(["Top packages", row["package__name"], str(row["total"]), row["qty"]])
     for row in report["top_other"]:
         rows.append(["Other lines", row["description"], str(row["total"]), row["qty"]])
-    return rows
+    # Every cell, not just the description column: a product or package name is
+    # just as editable.
+    return [_safe_row(row) for row in rows]
 
 
 def write_csv(response, report):

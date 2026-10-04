@@ -6,6 +6,8 @@ line takes its description and price from the product at the moment it is saved
 rather than trusting whatever the browser posted.
 """
 
+from decimal import Decimal
+
 from django import forms
 from django.forms import formset_factory
 
@@ -35,6 +37,7 @@ class InvoiceItemForm(forms.ModelForm):
         self.fields["product"].required = False
         self.fields["product"].empty_label = "-- free text --"
         self.fields["unit_price"].required = False
+        self.fields["unit_price"].min_value = Decimal("0.00")
         self.fields["qty"].min_value = 1
         # The model keeps description and qty required, so an issued line can
         # never be nameless. The *form* relaxes them because the formset always

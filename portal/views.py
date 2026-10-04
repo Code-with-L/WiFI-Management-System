@@ -11,6 +11,7 @@ Design notes:
   by signing in with the code, or by matching an M-Pesa receipt.
 """
 
+from django.conf import settings
 from django.core.paginator import Paginator
 from django.http import Http404
 from django.shortcuts import redirect, render
@@ -18,6 +19,7 @@ from django.utils import timezone
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
 from customers.models import Customer
+from core.net import client_ip, rate_limited
 from packages.models import Package
 from payments.models import Payment
 from payments.services import (
@@ -39,13 +41,6 @@ SESSION_VOUCHER_ID = "portal_voucher_id"
 SESSION_RECOVER_PHONE = "portal_recover_phone"
 
 HISTORY_PAGE_SIZE = 10
-
-
-def client_ip(request):
-    forwarded_for = request.META.get("HTTP_X_FORWARDED_FOR")
-    if forwarded_for:
-        return forwarded_for.split(",")[0].strip()
-    return request.META.get("REMOTE_ADDR", "unknown")
 
 
 def customer_login_required(view):
@@ -106,7 +101,7 @@ def get_object_or_404_active(package_id):
     return package
 
 
-def _buy_page(request, package, form, status=200):
+def _buy_page(request, package, form, status=200, extra=None):
     """Shared render for the buy page.
 
     The heading and the Pay label embed the price, so they are formatted here
@@ -115,17 +110,14 @@ def _buy_page(request, package, form, status=200):
     """
     language = context_processors.get_language(request)
     amount = f"KES {package.price:f}"
-    return render(
-        request,
-        "portal/buy.html",
-        {
-            "package": package,
-            "form": form,
-            "page_title": translate("buy_title", language).format(package=package.name),
-            "pay_label": translate("pay", language).format(amount=amount),
-        },
-        status=status,
-    )
+    context = {
+        "package": package,
+        "form": form,
+        "page_title": translate("buy_title", language).format(package=package.name),
+        "pay_label": translate("pay", language).format(amount=amount),
+    }
+    context.update(extra or {})
+    return render(request, "portal/buy.html", context, status=status)
 
 
 @require_http_methods(["GET", "POST"])
@@ -140,6 +132,19 @@ def start_payment(request, package_id):
 
     if request.method == "POST" and form.is_valid():
         phone = form.cleaned_data["phone"]
+
+        # Throttle here as well as in the JSON API. `initiate_payment` fires a
+        # real STK push, and this view is unauthenticated, so without a limit
+        # anyone could drive Daraja quota and send unsolicited M-Pesa prompts to
+        # arbitrary handset numbers. Both dimensions are counted so neither one
+        # noisy device nor a spray across many numbers gets through.
+        if _throttled(request, "purchase", phone):
+            return _buy_page(
+                request, package, form,
+                status=429,
+                extra={"lockout_message": _lockout_message(request)},
+            )
+
         try:
             payment = initiate_payment(phone=phone, package_id=package.pk)
         except DuplicatePendingPaymentError as exc:
@@ -154,6 +159,30 @@ def start_payment(request, package_id):
             return redirect("portal:pay")
 
     return _buy_page(request, package, form)
+
+
+def _throttled(request, scope, raw_phone):
+    """True when this purchase attempt is over a limit.
+
+    Keyed on both the caller's IP and the phone number being charged, so
+    neither a single host spraying many numbers nor many hosts hammering one
+    number gets through. The phone is normalised first so the four common
+    spellings of one MSISDN share a single bucket.
+    """
+    phone = _rate_limit_phone(raw_phone)
+    if rate_limited(
+        f"ratelimit:{scope}:ip:{client_ip(request)}",
+        settings.PURCHASE_RATE_LIMIT_PER_IP,
+        settings.PURCHASE_RATE_LIMIT_IP_WINDOW_SECONDS,
+    ):
+        return True
+    if phone and rate_limited(
+        f"ratelimit:{scope}:phone:{phone}",
+        settings.PURCHASE_RATE_LIMIT_PER_PHONE,
+        settings.PURCHASE_RATE_LIMIT_PHONE_WINDOW_SECONDS,
+    ):
+        return True
+    return False
 
 
 # ---------------------------------------------------------------------------
@@ -245,6 +274,10 @@ def login(request):
                 customer, voucher = found
                 services.clear_login_failures("ip", ip)
                 services.clear_login_failures("phone", phone_scope or "")
+                # New session id on privilege change. Without this a session id
+                # planted in someone's browser before sign-in stays valid and
+                # inherits the account they sign into.
+                request.session.cycle_key()
                 request.session[SESSION_CUSTOMER_ID] = customer.pk
                 request.session[SESSION_VOUCHER_ID] = voucher.pk
                 return redirect("portal:account")
@@ -282,8 +315,11 @@ def _rate_limit_phone(raw_phone):
 
 @require_POST
 def logout(request):
-    request.session.pop(SESSION_CUSTOMER_ID, None)
-    request.session.pop(SESSION_VOUCHER_ID, None)
+    # flush(), not pop(). Popping only the identity keys left
+    # SESSION_PAYMENT_TOKEN behind, so on a shared or kiosk machine the next
+    # person could read /pay/status/ and see the previous customer's voucher
+    # code. flush() discards the whole session server-side and issues a new id.
+    request.session.flush()
     return redirect("portal:packages")
 
 
@@ -352,6 +388,32 @@ def redeem(request):
             phone = form.cleaned_data["phone"]
             code = form.cleaned_data["code"]
 
+            # A voucher code is a bearer token for paid bandwidth, and this
+            # endpoint is unauthenticated, so it is throttled on both the caller
+            # and the number being charged. Scope is "redeem", separate from
+            # "phone", so guessing codes here cannot burn a victim's sign-in
+            # lockout.
+            redeem_ip = client_ip(request)
+            redeem_phone = _rate_limit_phone(phone)
+            if (
+                services.login_locked_out("redeem-ip", redeem_ip)
+                or (
+                    redeem_phone
+                    and services.login_locked_out("redeem-phone", redeem_phone)
+                )
+            ):
+                return render(
+                    request,
+                    "portal/redeem.html",
+                    {
+                        "form": form,
+                        "error": None,
+                        "locked": True,
+                        "lockout_message": _lockout_message(request),
+                    },
+                    status=429,
+                )
+
             if _is_blocked(phone):
                 return render(request, "portal/blocked.html", status=403)
 
@@ -362,6 +424,9 @@ def redeem(request):
             try:
                 voucher = services.redeem_voucher(code=code, customer=customer)
             except RedemptionError as exc:
+                services.record_login_failure("redeem-ip", redeem_ip)
+                if redeem_phone:
+                    services.record_login_failure("redeem-phone", redeem_phone)
                 return render(
                     request,
                     "portal/redeem.html",
@@ -369,6 +434,9 @@ def redeem(request):
                     status=400,
                 )
 
+            services.clear_login_failures("redeem-ip", redeem_ip)
+            services.clear_login_failures("redeem-phone", redeem_phone or "")
+            request.session.cycle_key()
             request.session[SESSION_CUSTOMER_ID] = customer.pk
             request.session[SESSION_VOUCHER_ID] = voucher.pk
             return render(
@@ -387,36 +455,59 @@ def redeem(request):
 # ---------------------------------------------------------------------------
 @require_http_methods(["GET", "POST"])
 def recover(request):
-    """Step 1: find the number's last paid code and show it masked."""
+    """Step 1: ask for the M-Pesa receipt that proves ownership.
+
+    Deliberately reveals nothing about whether the number is known. The response
+    is byte-for-byte the same shape whether or not a code exists, and no part of
+    the code is shown at this stage. Previously a hit rendered a different
+    template branch with the last four characters of the code and a receipt form,
+    while a miss rendered a different card, which made this an unauthenticated
+    customer-enumeration oracle that also leaked a third of the bearer token.
+    The receipt is the real proof; the masked hint bought nothing.
+    """
     if request.method == "POST":
         form = RecoverForm(request.POST)
         if form.is_valid():
             phone = form.cleaned_data["phone"]
-            payment = services.find_recoverable_payment(phone)
+            recover_phone = _rate_limit_phone(phone)
+            ip = client_ip(request)
+            if (
+                services.login_locked_out("recover-step1-ip", ip)
+                or (
+                    recover_phone
+                    and services.login_locked_out("recover-step1-phone", recover_phone)
+                )
+            ):
+                return render(
+                    request,
+                    "portal/recover.html",
+                    {
+                        "form": form,
+                        "step": "receipt",
+                        "masked": "",
+                        "found_code_message": "",
+                        "reveal_form": RevealCodeForm(),
+                        "locked": True,
+                        "lockout_message": _lockout_message(request),
+                    },
+                    status=429,
+                )
+
+            services.find_recoverable_payment(phone)  # existence check only
 
             # Remembered only in the session, so step 2 cannot be aimed at a
             # different number than the one we just verified.
             request.session[SESSION_RECOVER_PHONE] = phone
-            if payment is None:
-                # Same shape as a hit, minus the mask: no way to tell from the
-                # response whether this number has ever paid.
-                return render(
-                    request,
-                    "portal/recover.html",
-                    {"form": form, "step": "confirm"},
-                    status=200,
-                )
-
+            services.clear_login_failures("recover-step1-ip", ip)
+            services.clear_login_failures("recover-step1-phone", recover_phone or "")
             return render(
                 request,
                 "portal/recover.html",
                 {
                     "form": form,
                     "step": "receipt",
-                    "masked": services.mask_voucher_code(payment.voucher.code),
-                    "found_code_message": _found_code_message(
-                        request, payment.voucher.code
-                    ),
+                    "masked": "",
+                    "found_code_message": "",
                     "reveal_form": RevealCodeForm(),
                 },
             )
@@ -430,13 +521,6 @@ def recover(request):
     )
 
 
-def _found_code_message(request, code):
-    language = context_processors.get_language(request)
-    return translate("found_code", language).format(
-        masked=services.mask_voucher_code(code)
-    )
-
-
 @require_http_methods(["POST"])
 def reveal_code(request):
     """Step 2: the M-Pesa receipt is the proof; without it nothing is shown."""
@@ -445,7 +529,9 @@ def reveal_code(request):
         return redirect("portal:recover")
 
     ip = client_ip(request)
-    if services.login_locked_out("recover-ip", ip):
+    if services.login_locked_out("recover-ip", ip) or services.login_locked_out(
+        "recover-phone", phone
+    ):
         return render(
             request,
             "portal/recover.html",
@@ -465,6 +551,7 @@ def reveal_code(request):
         )
         if payment is not None:
             services.clear_login_failures("recover-ip", ip)
+            services.clear_login_failures("recover-phone", phone)
             # Drop the lookup hint so it cannot be replayed from this session.
             request.session.pop(SESSION_RECOVER_PHONE, None)
             return render(
@@ -474,20 +561,19 @@ def reveal_code(request):
             )
 
         services.record_login_failure("recover-ip", ip)
+        services.record_login_failure("recover-phone", phone)
 
-    # Re-render with the same masked code so the customer can keep trying
-    # without going back to step 1.
-    known = services.find_recoverable_payment(phone)
+    # Same masked-free markup as a fresh step 1, so a wrong receipt cannot be
+    # used to confirm that the guessed number exists. The lookup hint stays in
+    # the session, so the customer can keep guessing without going back.
     return render(
         request,
         "portal/recover.html",
         {
             "form": RecoverForm(),
             "step": "receipt",
-            "masked": services.mask_voucher_code(known.voucher.code) if known else "",
-            "found_code_message": (
-                _found_code_message(request, known.voucher.code) if known else ""
-            ),
+            "masked": "",
+            "found_code_message": "",
             "reveal_form": form,
             "reveal_error": True,
         },

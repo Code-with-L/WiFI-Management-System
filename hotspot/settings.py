@@ -20,9 +20,17 @@ def env(name, default=None, *, required=False):
 
 
 def env_bool(name, default=False):
-    """Read a boolean environment variable ("1", "true", "yes" are truthy)."""
+    """Read a boolean environment variable ("1", "true", "yes" are truthy).
+
+    An empty or whitespace-only value is treated as *unset* and falls back to
+    `default`. This matters: `.env.example` documents these keys as "leave empty
+    to derive from DJANGO_DEBUG", and docker/env files routinely carry a bare
+    `KEY=`. Treating that as `False` silently switched off Secure cookies, HSTS
+    and SECURE_PROXY_SSL_HEADER in production while the file's own comment said
+    the opposite.
+    """
     value = os.environ.get(name)
-    if value is None:
+    if value is None or not value.strip():
         return default
     return value.strip().lower() in {"1", "true", "yes", "on"}
 
@@ -100,6 +108,9 @@ MIDDLEWARE = [
     "django.contrib.auth.middleware.AuthenticationMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
+    # Logs the path with the M-Pesa callback secret and status token redacted,
+    # because gunicorn's access log deliberately omits the path. See core/middleware.py.
+    "core.middleware.RedactedRequestLogMiddleware",
     # Adds the portal's security response headers (no-op for other apps).
     "portal.middleware.PortalSecurityHeadersMiddleware",
 ]
@@ -141,12 +152,36 @@ DATABASES = {
     }
 }
 
+# Same guard as SECRET_KEY above: refuse the placeholder that ships in
+# `.env.example`, because `required=True` only rejects an *empty* value and a
+# deployment that copies the example and forgets to edit it would otherwise run
+# with a publicly known database password.
+INSECURE_PLACEHOLDER_DB_PASSWORD = "change-me"
+if DATABASES["default"]["PASSWORD"] == INSECURE_PLACEHOLDER_DB_PASSWORD:
+    raise RuntimeError(
+        "POSTGRES_PASSWORD must be replaced with a strong password. Generate one "
+        'with: python -c "import secrets; print(secrets.token_urlsafe(24))"'
+    )
+
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 # ---------------------------------------------------------------------------
 # Cache / sessions — Redis
 # ---------------------------------------------------------------------------
 REDIS_URL = env("REDIS_URL", "redis://redis:6379/0")
+
+# ---------------------------------------------------------------------------
+# Trusted proxies - controls where the client IP comes from
+# ---------------------------------------------------------------------------
+# Empty by default, which is correct for the shipped compose stack: gunicorn is
+# reached directly, so `X-Forwarded-For` is whatever the caller typed and must
+# be ignored. Every IP-keyed rate limit and the optional M-Pesa callback
+# allowlist derive their address from this.
+#
+# When you put nginx/Caddy/Traefik in front, add the proxy's own address here,
+# e.g. DJANGO_TRUSTED_PROXY_IPS=172.18.0.1. Only then is X-Forwarded-For read,
+# and only for requests that actually arrived from that peer.
+TRUSTED_PROXY_IPS = env_list("DJANGO_TRUSTED_PROXY_IPS")
 
 CACHES = {
     "default": {
@@ -327,6 +362,19 @@ PAYMENT_RATE_LIMIT_IP_WINDOW_SECONDS = env_int("PAYMENT_RATE_LIMIT_IP_WINDOW_SEC
 PAYMENT_RATE_LIMIT_PER_PHONE = env_int("PAYMENT_RATE_LIMIT_PER_PHONE", 3)
 PAYMENT_RATE_LIMIT_PHONE_WINDOW_SECONDS = env_int(
     "PAYMENT_RATE_LIMIT_PHONE_WINDOW_SECONDS", 120
+)
+
+# The same limits for the portal's own purchase page, which is a separate code
+# path to the JSON API and was previously unthrottled: it calls
+# initiate_payment directly, so an unauthenticated visitor could fire unlimited
+# STK pushes and spend the merchant's Daraja quota.
+PURCHASE_RATE_LIMIT_PER_IP = env_int("PURCHASE_RATE_LIMIT_PER_IP", 10)
+PURCHASE_RATE_LIMIT_IP_WINDOW_SECONDS = env_int(
+    "PURCHASE_RATE_LIMIT_IP_WINDOW_SECONDS", 60
+)
+PURCHASE_RATE_LIMIT_PER_PHONE = env_int("PURCHASE_RATE_LIMIT_PER_PHONE", 3)
+PURCHASE_RATE_LIMIT_PHONE_WINDOW_SECONDS = env_int(
+    "PURCHASE_RATE_LIMIT_PHONE_WINDOW_SECONDS", 120
 )
 
 LOGGING = {

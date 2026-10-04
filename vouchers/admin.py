@@ -1,6 +1,7 @@
 import uuid
 
 from django.contrib import admin, messages
+from django.core.exceptions import PermissionDenied
 from django.http import HttpResponseRedirect
 from django.shortcuts import render
 from django.urls import path, reverse
@@ -95,7 +96,20 @@ class VoucherAdmin(admin.ModelAdmin):
         ] + super().get_urls()
 
     def generate_view(self, request):
-        """Form page that creates a batch of vouchers."""
+        """Form page that creates a batch of vouchers.
+
+        `admin_site.admin_view()` only checks that the user is active staff, so
+        on its own this page let *any* staff member -- including a Cashier --
+        mint up to 5000 redeemable codes per request. Redeeming one is free
+        (`portal.services.redeem_voucher` activates an UNUSED code), so that is
+        unmetered bandwidth sold for nothing. The sibling `revoke_selected`
+        action is gated by Django's default `change` permission check; this
+        custom URL bypassed that entirely, so it needs an explicit one.
+        """
+        if not request.user.has_perm("vouchers.add_voucher"):
+            raise PermissionDenied(
+                "Creating vouchers requires the add voucher permission."
+            )
         if request.method == "POST":
             form = BulkVoucherForm(request.POST)
             if form.is_valid():
