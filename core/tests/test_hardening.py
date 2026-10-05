@@ -158,14 +158,23 @@ class RedisProductionGuardTests(_ReloadSettingsMixin, SimpleTestCase):
     def test_debug_allows_an_empty_password(self):
         """Local development keeps working with no Redis password at all."""
         saved = {k: os.environ.get(k) for k in
-                 ("DJANGO_DEBUG", "REDIS_PASSWORD", "DJANGO_SECRET_KEY", "POSTGRES_PASSWORD")}
+                 ("DJANGO_DEBUG", "REDIS_PASSWORD", "DJANGO_SECRET_KEY",
+                  "POSTGRES_PASSWORD", "REDIS_URL")}
+        configured_url = os.environ.get("REDIS_URL", "redis://redis:6379/0")
         os.environ["DJANGO_DEBUG"] = "True"
         os.environ["DJANGO_SECRET_KEY"] = "guard-test-key-that-is-long-enough-0123456789"
         os.environ["POSTGRES_PASSWORD"] = "guard-test-db-password"
         os.environ.pop("REDIS_PASSWORD", None)
         try:
             settings = importlib.reload(importlib.import_module("hotspot.settings"))
-            self.assertEqual(settings.REDIS_URL, "redis://redis:6379/0")
+            # Compare against whatever is configured rather than a hardcoded
+            # host: this runs against the `redis` service in Docker and against
+            # 127.0.0.1 in CI. The point is that the URL is passed through
+            # untouched, not which host it names.
+            self.assertEqual(settings.REDIS_URL, configured_url)
+            # A credential would show up as userinfo before the "@".
+            authority = settings.REDIS_URL.removeprefix("redis://").split("/")[0]
+            self.assertNotIn("@", authority)
         finally:
             for key, value in saved.items():
                 if value is None:
