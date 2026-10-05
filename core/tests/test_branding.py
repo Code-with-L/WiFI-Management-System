@@ -651,6 +651,42 @@ class ContextProcessorTests(TestCase):
         self.assertEqual(welcome_copy("en"), "")
 
 
+class PillowDependencyTests(TestCase):
+    """ImageField cannot even load without Pillow.
+
+    Worth an explicit test: Pillow was once only installed by hand inside a
+    running container, so the app worked locally and failed on the first fresh
+    build with `fields.E210 Cannot use ImageField because Pillow is not
+    installed` -- which stopped the container before it served anything.
+    """
+
+    def test_pillow_is_installed(self):
+        import PIL
+
+        self.assertTrue(PIL.__version__, "Pillow must expose a version")
+
+    def test_pillow_is_a_declared_dependency(self):
+        from pathlib import Path
+
+        requirements = Path(__file__).resolve().parents[2] / "requirements.txt"
+        text = requirements.read_text(encoding="utf-8")
+        self.assertIn("Pillow", text)
+        # Pinned, like everything else in that file.
+        self.assertRegex(text, r"(?m)^Pillow==[\d.]+$")
+
+    def test_the_image_field_is_usable(self):
+        """Exercises the code path that needs Pillow: validating an upload."""
+        profile = make_profile(business_name="Acme", logo=None)
+        with tempfile.TemporaryDirectory() as media:
+            with self.settings(MEDIA_ROOT=media):
+                profile.logo.save(
+                    "logo.png",
+                    SimpleUploadedFile("logo.png", PNG_1X1, content_type="image/png"),
+                    save=True,
+                )
+                self.assertTrue(profile.logo.storage.exists(profile.logo.name))
+
+
 class LogoUrlTests(TestCase):
     def setUp(self):
         cache.clear()

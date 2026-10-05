@@ -1,0 +1,109 @@
+{% comment %}
+MikroTik RouterOS hotspot login page.
+
+Uploaded to the router's own file system and served by radiusd from there, not by
+Django. Two things follow from that and shape this file:
+
+* The `$(...)` placeholders are MikroTik's, substituted by the router at serve
+  time. Django does not touch them, so they pass through untouched.
+* Everything else is inlined. No CDN, no external stylesheet, no webfont: the
+  router serves this to a captive-portal browser on a metered connection, and a
+  hotspot login page that reaches out to the internet leaks that the user is on a
+  hotspot and fails outright if the internet is down.
+
+The Buy button is the one link out to the portal, built from PORTAL_DOMAIN.
+{% endcomment %}<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<title>{{ business_name }}</title>
+<style>
+  /* Brand colour is validated as a hex triple, or comes from
+     BRANDING_PRIMARY_COLOUR, so this interpolation is the single place a
+     stored value reaches a CSS declaration. */
+  :root { --brand: {{ business_colour }}; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 16px; min-height: 100vh;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    background: #f2f4f3; color: #16181a;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .card {
+    width: 100%; max-width: 380px; background: #fff; border-radius: 12px;
+    padding: 24px 20px; box-shadow: 0 1px 4px rgba(0,0,0,.12);
+  }
+  .logo { display: block; max-height: 56px; margin: 0 auto 12px; }
+  h1 { font-size: 19px; margin: 0 0 4px; text-align: center; }
+  .sub { font-size: 13px; color: #55595e; text-align: center; margin: 0 0 18px; }
+  label { display: block; font-size: 13px; font-weight: 600; margin: 12px 0 4px; }
+  input[type=text], input[type=password] {
+    width: 100%; padding: 11px 12px; font-size: 16px; /* 16px avoids iOS zoom-on-focus */
+    border: 1px solid #c9ced4; border-radius: 8px; background: #fff;
+  }
+  input:focus { outline: 3px solid var(--brand); outline-offset: 1px; border-color: var(--brand); }
+  .msg { background: #fdecec; color: #8a1c1c; border-radius: 8px; padding: 10px;
+         font-size: 13px; margin-bottom: 12px; }
+  .btn {
+    display: block; width: 100%; margin-top: 18px; padding: 12px;
+    background: var(--brand); color: #fff; border: 0; border-radius: 8px;
+    font-size: 16px; font-weight: 600; cursor: pointer; text-align: center;
+    text-decoration: none;
+  }
+  .buy { margin-top: 22px; padding-top: 18px; border-top: 1px solid #e3e6e8; text-align: center; }
+  .buy p { font-size: 13px; color: #55595e; margin: 0 0 10px; }
+  footer { text-align: center; font-size: 12px; color: #6b7075; margin-top: 16px; }
+</style>
+</head>
+<body>
+  <main class="card">
+    {% if logo_filename %}
+      {# Relative, so the router serves it from its own files. #}
+      <img class="logo" src="{{ logo_filename }}" alt="{{ business_name }}">
+    {% endif %}
+
+    <h1>{{ business_name }}</h1>
+    <p class="sub">Sign in with the code you paid for</p>
+
+    {% if show_error %}
+      {# MikroTik's own message for a rejected code. Router-generated text, not
+         customer input, and RouterOS substitutes it after this file is served. #}
+      <div class="msg">$(error)</div>
+    {% endif %}
+
+    <form name="login" action="$(link-login-only)" method="post"
+          $(ifname)="$(ifname)" accept-charset="UTF-8">
+      <input type="hidden" name="dst" value="$(link-orig)">
+      <input type="hidden" name="popup" value="false">
+
+      <label for="username">Your code</label>
+      <input id="username" name="username" type="text" value="$(username)"
+             autocomplete="username" autocapitalize="characters"
+             autocorrect="off" spellcheck="false" required>
+
+      <label for="password">PIN (last 4 characters)</label>
+      <input id="password" name="password" type="password"
+             autocomplete="current-password" required>
+
+      <input type="submit" class="btn" value="Connect">
+    </form>
+
+    <div class="buy">
+      {% if welcome_text %}
+        <p>{{ welcome_text }}</p>
+      {% endif %}
+      <p>No code yet?</p>
+      {# The Buy button. The domain is validated as a hostname by the command
+         before it reaches here, and Django escapes it as usual. #}
+      <a class="btn" href="{{ buy_url }}">Buy Wi-Fi &mdash; pay with M-Pesa</a>
+      {% if support_phone %}
+        <p style="margin-top:12px;">Need help? <a href="tel:{{ support_phone }}">{{ support_phone }}</a></p>
+      {% endif %}
+    </div>
+
+    <footer>{{ currency_label }} &middot; {{ domain }}</footer>
+  </main>
+</body>
+</html>

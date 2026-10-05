@@ -10,3 +10,8 @@ requests==2.34.2
 # is editable in the admin; celery runs the worker and the beat scheduler.
 celery==5.6.3
 django-celery-beat==2.9.0
+
+# Image handling for the per-install business logo. Django's ImageField refuses
+# to load without it, and it is what actually verifies an upload is a real image
+# rather than a renamed script.
+Pillow==12.3.0
