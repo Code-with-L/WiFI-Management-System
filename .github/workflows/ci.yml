@@ -32,6 +32,16 @@ env:
   POSTGRES_HOST: 127.0.0.1
   POSTGRES_PORT: "5432"
   REDIS_URL: redis://127.0.0.1:6379/0
+  # CI deliberately runs with DJANGO_DEBUG=False so `check --deploy` is a real
+  # gate. That means the production guards are live here, exactly as they will be
+  # on the server, so CI has to satisfy them: hotspot/settings.py refuses to boot
+  # without a Redis password when DEBUG is off. Throwaway, like the two above,
+  # and the CI Redis service below is configured with the same value.
+  REDIS_PASSWORD: ci-throwaway-redis-password
+  # Satisfies core.W001/W002 so `check --deploy` reports only real problems and
+  # the log does not drown in warnings that are expected in CI.
+  DJANGO_TRUSTED_PROXY_IPS: 127.0.0.1
+  GUNICORN_BIND_HOST: 127.0.0.1
 
 jobs:
   lint:
@@ -81,10 +91,15 @@ jobs:
           --health-retries 10
       redis:
         image: redis:7-alpine
+        env:
+          # Matches REDIS_PASSWORD above. The app now injects it into REDIS_URL,
+          # so a mismatch here would surface as a cache connection error rather
+          # than a silent no-auth failure.
+          REDIS_PASSWORD: ci-throwaway-redis-password
         ports:
           - 6379:6379
         options: >-
-          --health-cmd "redis-cli ping"
+          --health-cmd "redis-cli -a ci-throwaway-redis-password ping"
           --health-interval 10s
           --health-timeout 5s
           --health-retries 10
