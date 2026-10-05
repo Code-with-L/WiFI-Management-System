@@ -1,0 +1,39 @@
+{
+  "_comment": [
+    "Example input for: python scripts/setup.py --yes --config scripts/business.example.json",
+    "Copy this, edit it, and keep it somewhere private. It holds no secrets:",
+    "the wizard generates every secret itself and writes them to .env, which",
+    "it will refuse to overwrite if it already exists."
+  ],
+
+  "business_name": "Acme Wifi",
+  "domain": "wifi.acme.co.ke",
+  "support_phone": "+254 700 000 000",
+
+  "admin_username": "owner",
+  "admin_email": "owner@acme.co.ke",
+  "_admin_password": "Leave out to have a strong one generated and shown once.",
+
+  "mpesa_shortcode": "",
+  "mpesa_env": "sandbox",
+  "_mpesa_note": [
+    "Leave mpesa_shortcode empty to start without payments. To enable them, fill",
+    "in mpesa_shortcode, mpesa_consumer_key, mpesa_consumer_secret and",
+    "mpesa_passkey. Test in sandbox before switching mpesa_env to production."
+  ],
+
+  "telegram_bot_token": "",
+  "telegram_chat_id": "",
+
+  "radius_shared_secret": "",
+  "_radius_note": "Leave empty to have one generated. It must match your router exactly.",
+  "wg_bind_ip": "10.66.0.1",
+
+  "compose_project": "hotspot",
+  "_compose_project_note": [
+    "Must be unique per install on one machine. The cloud provisioner uses the",
+    "tenant slug, e.g. 'acme', so two businesses never share containers or volumes."
+  ],
+  "gunicorn_bind_host": "127.0.0.1",
+  "_gunicorn_note": "127.0.0.1 means only a reverse proxy can reach it. That is what you want."
+}
