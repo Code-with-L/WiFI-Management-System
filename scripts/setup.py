@@ -57,6 +57,11 @@ import subprocess
 import sys
 from pathlib import Path
 
+# The checkout this script lives in. Used to find files that must be read on the
+# host before being piped into a container, because the db service does not mount
+# the repository and therefore cannot see them.
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
 # ---------------------------------------------------------------------------
 # Constants
 # ---------------------------------------------------------------------------
@@ -116,18 +121,34 @@ def have(command):
     return shutil.which(command) is not None
 
 
-def run(argv, *, check=True, capture=False, env=None):
+def run(argv, *, check=True, capture=False, env=None, stdin=None, redact=()):
     """Run a subprocess, never echoing secrets.
 
     `capture` returns stdout; otherwise the child's output is streamed so an
     operator can see `docker compose up` doing its work.
+
+    `stdin` is text piped to the child, which is how the FreeRADIUS grants are
+    applied: putting a password in a `-v name=value` argument would put it in the
+    process table, where any user on the machine can read it with `ps` for as
+    long as the command runs.
+
+    `redact` is a list of secret values to blank out of the printed command. The
+    printed line is what ends up in a terminal scrollback, a tmux log or a
+    support ticket, so it is treated as output, not as an internal detail.
     """
-    printable = [a for a in argv]
+    printable = []
+    for arg in argv:
+        text = str(arg)
+        for secret in redact:
+            if secret:
+                text = text.replace(secret, "<redacted>")
+        printable.append(text)
     say(f"    $ {' '.join(printable)}")
     result = subprocess.run(
         argv,
         check=False,
         text=True,
+        input=stdin,
         capture_output=capture,
         env=env,
     )
@@ -609,22 +630,55 @@ def run_manage(compose, env, *args, capture=False):
     )
 
 
+def sql_literal(value):
+    """A single-quoted PostgreSQL string literal for `value`.
+
+    Embedded single quotes are doubled, which is the only escape a standard
+    conforming string literal has. Generated secrets are alphanumeric anyway, but
+    a hand-typed RADIUS secret from an operator is not, and a password that
+    breaks the GRANT is a mystifying failure.
+    """
+    return "'" + str(value).replace("'", "''") + "'"
+
+
 def apply_radius_role(compose, env):
     """Grant the FreeRADIUS role its table privileges.
 
     Done here rather than left to the operator because forgetting it produces a
     log full of "permission denied for table radcheck" and no login working,
     with nothing on screen to explain it.
+
+    Two things this deliberately does not do. It does not pass the password as
+    `psql -v fr_pw=...`, which would put it in the process table and, because
+    every command here is echoed, in the terminal as well. And it does not use
+    `-f /app/deploy/postgres/radius_role.sql`, because the db service does not
+    mount this repository: that path does not exist inside the container and
+    psql cannot open it. The file is read here and piped in over stdin.
     """
     step("Granting FreeRADIUS access to its tables")
+    sql_path = REPO_ROOT / "deploy" / "postgres" / "radius_role.sql"
+    if not sql_path.is_file():
+        die(f"missing {sql_path}; cannot apply the FreeRADIUS grants")
+
+    sql = sql_path.read_text(encoding="utf-8")
+    # Substitute the placeholders ourselves rather than letting psql interpolate
+    # them, so the values never appear in argv.
+    sql = sql.replace(":'fr_pw'", sql_literal(env["RADIUS_DB_PASSWORD"]))
+    sql = sql.replace(':"db"', sql_literal(env.get("POSTGRES_DB", "hotspot")))
+    if ":'fr_pw'" in sql or ':"db"' in sql:
+        die("radius_role.sql still has uninterpolated placeholders; refusing to guess")
+
     run(
         compose + [
             "exec", "-T", "db",
-            "psql", "-U", "hotspot", "-d", "hotspot",
-            "-v", f"fr_pw={env['RADIUS_DB_PASSWORD']}",
-            "-f", "/app/deploy/postgres/radius_role.sql",
+            "psql", "-q", "-v", "ON_ERROR_STOP=1",
+            "-U", "hotspot", "-d", "hotspot",
         ],
         env=env,
+        stdin=sql,
+        # Belt and braces: if a future edit puts the password back into argv,
+        # it still does not reach the printed line.
+        redact=[env.get("RADIUS_DB_PASSWORD", "")],
     )
 
 
@@ -852,19 +906,46 @@ def main(argv=None):
         if not isinstance(config, dict):
             die("--config must contain a JSON object")
 
+    # Keys starting with an underscore are comments. JSON has no comment syntax,
+    # and the shipped scripts/business.example.json uses them to explain each
+    # answer in place, which is the only place an operator actually reads.
+    #
+    # This used to be a straight rejection of anything not matching a flag, which
+    # meant the example file we ship could not itself be used:
+    # `setup.py --config scripts/business.example.json` died on `_comment`.
+    config = {
+        key: value for key, value in config.items()
+        if not key.startswith("_")
+    }
+
     # A --config key only fills in something the flags did not set, so an
     # explicit flag always wins. This has to happen *before* the required-answer
     # check, otherwise `--config business.json` on its own fails even though it
     # supplies every answer, which is the documented way to run unattended.
+    #
+    # Unknown keys are checked against the parser's own destinations first.
+    # They used to be caught by wrapping setattr in `except AttributeError`, which
+    # never fires: argparse.Namespace is a plain object, so setting an attribute
+    # it does not have simply creates one. The check was unreachable, and a typo in
+    # the config file was silently dropped -- which is how the shipped example got
+    # away with "compose_project" and "gunicorn_bind_host" while the flags are
+    # --project and --bind-host. Those values were ignored and the operator's
+    # chosen project name and bind host quietly did not apply.
+    known_dests = {action.dest for action in build_parser()._actions}
+    unknown = sorted(key for key in config if key not in known_dests)
+    if unknown:
+        suggestions = []
+        for key in unknown:
+            close = [d for d in known_dests if d.startswith(key[:4])]
+            hint = f" (did you mean {' or '.join(sorted(close))}?)" if close else ""
+            suggestions.append(f"  {key!r}{hint}")
+        die("--config has keys that are not options:\n"
+            + "\n".join(suggestions)
+            + "\n\nKeys starting with '_' are treated as comments and ignored.")
+
     for key, value in config.items():
         if not getattr(args, key, None):
-            try:
-                setattr(args, key, value)
-            except AttributeError:
-                # An unknown key in the file is almost certainly a typo, and
-                # silently ignoring it would leave a required answer missing
-                # with no clue why.
-                die(f"--config has an unknown key {key!r}; check the spelling")
+            setattr(args, key, value)
 
     say("=" * 72)
     say(" Hotspot setup")
@@ -942,7 +1023,33 @@ def main(argv=None):
 
     if args.no_start:
         step("Stopping before the stack, as asked (--no-start)")
-        print_next_steps(answers, env_path, generated_password)
+        # Deliberately not print_next_steps(): it says "your site is running" and
+        # points at a router-hotspot/ folder that has not been written yet, which
+        # is both untrue and the first thing an operator would act on.
+        say("")
+        say("=" * 72)
+        say(" .env written. Nothing has been started.")
+        say("=" * 72)
+        say("")
+        say(f"    {env_path}")
+        say("")
+        say("This install has no database, no admin user and no running site yet.")
+        say("Nothing else happened: no containers, no packages, no router page.")
+        say("")
+        say("To finish the setup:")
+        say("    docker compose build")
+        say("    docker compose up -d")
+        say("    docker compose run --rm web python manage.py migrate")
+        say("    docker compose run --rm web python manage.py seed_packages")
+        say("    docker compose run --rm web python manage.py sync_celery_schedule")
+        say("")
+        say("Then re-run this script without --no-start. It is safe to re-run: it")
+        say("will not overwrite your .env, and it fills in only what is missing.")
+        say("")
+        say("If your answer for the admin password was generated, it was NOT")
+        say("printed and has not been stored anywhere yet, so re-run without")
+        say("--no-start to have a fresh one generated and shown once.")
+        say("")
         return 0
 
     compose = compose_command(answers["compose_project"])

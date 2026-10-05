@@ -420,6 +420,292 @@ class ConfigFileTests(unittest.TestCase):
         for key in ("business_name", "domain", "admin_username", "admin_email"):
             self.assertIn(key, data)
 
+    def test_the_shipped_example_actually_loads(self):
+        """The example we ship must be usable as the example.
+
+        Regression: every `_`-prefixed key in it was rejected as an unknown
+        option, so `setup.py --config scripts/business.example.json` -- the
+        command the documentation tells an operator to run -- died immediately
+        with "--config has an unknown key '_comment'". The test above only
+        checked the file parsed as JSON, which it did; it never checked that
+        main() would accept it.
+
+        Two bugs, actually. The `_comment` keys, and then `compose_project` /
+        `gunicorn_bind_host`, which are not the flags `--project` /
+        `--bind-host`. Those were dropped *silently*, because the unknown-key
+        check was wrapped around a setattr that cannot fail.
+        """
+        example = REPO / "scripts" / "business.example.json"
+        data = json.loads(example.read_text(encoding="utf-8"))
+
+        parser = setup.build_parser()
+        destinations = {action.dest for action in parser._actions}
+
+        # Underscore keys are comments and are dropped before the merge, so
+        # what remains must all be real flags.
+        real_keys = {k for k in data if not k.startswith("_")}
+        unknown = {key for key in real_keys if key not in destinations}
+        self.assertEqual(
+            unknown, set(),
+            f"{example.name} has keys that are not CLI flags: {unknown}. "
+            f"Check the dest names against `setup.py --help`.",
+        )
+
+        # The keys that were wrong have to be the fixed ones, so that a future
+        # "tidying" of the example cannot reintroduce the same mistake.
+        self.assertIn("project", data, "the flag is --project, so the key is 'project'")
+        self.assertIn("bind_host", data,
+                      "the flag is --bind-host, so the key is 'bind_host'")
+        self.assertNotIn("compose_project", data)
+        self.assertNotIn("gunicorn_bind_host", data)
+
+    def test_main_gets_past_config_validation_for_the_example(self):
+        """Prove main() accepts the file, not just that the JSON parses.
+
+        The suite runs inside a container with no docker CLI, so main() cannot
+        complete here. That is fine: the config validation happens *before* the
+        docker check, so getting as far as the docker complaint proves the
+        config was accepted. Asserting on the specific failure keeps the test
+        honest about what it does and does not cover.
+        """
+        example = REPO / "scripts" / "business.example.json"
+        message = self.run_main(["--dry-run", "--yes", "--config", str(example)])
+        self.assertNotIn("not options", message,
+                         "main() rejected the example's keys")
+        self.assertNotIn("unknown key", message)
+        # Either docker is missing here (usual in CI) or we got further than
+        # validation; both are fine. What must not happen is a config complaint.
+        self.assertTrue(
+            "docker" in message.lower() or "compose" in message.lower(),
+            f"unexpected failure after config validation: {message}",
+        )
+
+    @staticmethod
+    def run_main(argv):
+        """main()'s error message, with its banner output kept out of the log.
+
+        Calling main() prints a multi-line banner, which lands in the middle of
+        the test report and makes a passing run look like it failed.
+        """
+        import contextlib
+        import io
+
+        buffer = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(buffer):
+                setup.main(argv)
+        except setup.SetupError as exc:
+            return str(exc)
+        return ""
+
+    def test_a_genuinely_unknown_key_is_rejected_loudly(self):
+        """The check that was dead code, now proven alive.
+
+        Regression: the guard was `except AttributeError` around setattr on an
+        argparse.Namespace, which simply creates the attribute. Unknown keys were
+        never reported, so a typo in a config file meant a required answer stayed
+        empty with no clue why.
+        """
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = Path(tmp) / "bad.json"
+            bad.write_text(json.dumps({
+                "business_name": "Acme",
+                "domain": "wifi.acme.co.ke",
+                "admin_username": "owner",
+                "admin_email": "owner@acme.co.ke",
+                "bussiness_name_typo": "Acme",     # transposed
+                "nonsense": 1,
+            }), encoding="utf-8")
+
+            message = self.run_main(["--dry-run", "--yes", "--config", str(bad)])
+            self.assertIn("not options", message)
+            self.assertIn("nonsense", message)
+            self.assertIn("bussiness_name_typo", message)
+            # And it should say the useful thing about comment keys, since the
+            # example relies on them.
+            self.assertIn("comments", message.lower())
+
+    def test_underscore_keys_are_treated_as_comments(self):
+        """JSON has no comments, so the example uses _-prefixed keys for them."""
+        data = json.loads(
+            (REPO / "scripts" / "business.example.json").read_text(encoding="utf-8")
+        )
+        comments = [k for k in data if k.startswith("_")]
+        self.assertTrue(comments,
+                        "the example should still carry its explanatory keys")
+
+    def test_underscore_keys_do_not_need_to_be_flags(self):
+        """The whole point: comment keys are never validated as options."""
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / "c.json"
+            cfg.write_text(json.dumps({
+                "business_name": "Acme",
+                "domain": "wifi.acme.co.ke",
+                "admin_username": "owner",
+                "admin_email": "owner@acme.co.ke",
+                "_a_comment": "ignored",
+                "_another": ["also", "ignored"],
+            }), encoding="utf-8")
+            message = self.run_main(["--dry-run", "--yes", "--config", str(cfg)])
+            self.assertNotIn("_a_comment", message)
+
+
+class SqlLiteralTests(unittest.TestCase):
+    """Quoting for the FreeRADIUS grant, which is now piped over stdin."""
+
+    def test_plain_secret_is_quoted(self):
+        self.assertEqual(setup.sql_literal("hunter2"), "'hunter2'")
+
+    def test_embedded_single_quote_is_doubled(self):
+        # A hand-typed RADIUS secret can contain a quote. Unescaped, it closes
+        # the literal and the GRANT either errors or -- worse -- succeeds with a
+        # different password than the role actually has.
+        self.assertEqual(setup.sql_literal("it's"), "'it''s'")
+        self.assertEqual(setup.sql_literal("''"), "''''''")
+
+    def test_backslash_is_left_alone(self):
+        # Standard_conforming_strings is on, so a backslash inside a literal is
+        # itself, not an escape.
+        self.assertEqual(setup.sql_literal("a\\b"), "'a\\b'")
+
+    def test_generated_secret_round_trips(self):
+        secret = setup.token(24)
+        self.assertTrue(setup.sql_literal(secret).startswith("'"))
+        self.assertTrue(setup.sql_literal(secret).endswith("'"))
+
+
+class RadiusRoleSqlTests(unittest.TestCase):
+    """The grant SQL must reach psql without the password touching argv.
+
+    Regression: it used to be `psql -v fr_pw=<secret> -f /app/deploy/...`. The db
+    service does not mount the repository, so that path did not exist inside the
+    container, and the password was in the process table and in the echoed
+    command line.
+    """
+
+    def test_sql_file_exists_on_the_host(self):
+        self.assertTrue(
+            (REPO / "deploy" / "postgres" / "radius_role.sql").is_file(),
+            "the wizard reads this file to pipe it into the db container",
+        )
+
+    def test_no_psql_invocation_carries_the_password_in_argv(self):
+        source = SCRIPT.read_text(encoding="utf-8")
+        self.assertNotIn(
+            'f"fr_pw=', source,
+            "the password must not be formatted into a psql argument",
+        )
+        self.assertNotIn(
+            "-f\", \"/app/deploy/postgres/radius_role.sql", source,
+            "the db container has no /app mount, so -f cannot name the file",
+        )
+
+    def test_the_grant_passes_both_placeholders_the_sql_needs(self):
+        """radius_role.sql interpolates :'fr_pw' AND :"db".
+
+        Missing the second made `GRANT CONNECT ON DATABASE ""` name an empty
+        database. ON_ERROR_STOP plus a check for leftovers keeps that class of
+        mistake from being silent.
+        """
+        source = SCRIPT.read_text(encoding="utf-8")
+        self.assertIn(":'fr_pw'", source)
+        self.assertIn(':"db"', source)
+        self.assertIn("ON_ERROR_STOP", source)
+        self.assertIn("uninterpolated placeholders", source)
+
+    def test_run_redacts_secrets_from_the_printed_command(self):
+        """The echoed command line is output, so it gets the same treatment."""
+        import io
+        import contextlib
+
+        secret = "super-secret-value"
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            # A harmless command; the point is what run() prints.
+            setup.run(
+                ["python", "-c", "print('x')", secret],
+                env=dict(os.environ),
+                capture=True,
+                redact=[secret],
+            )
+        printed = buffer.getvalue()
+        self.assertNotIn(secret, printed,
+                         "a redacted secret reached the terminal")
+        self.assertIn("<redacted>", printed)
+
+    def test_run_still_prints_unredacted_arguments(self):
+        """Redaction must not swallow the useful part of the command."""
+        import io
+        import contextlib
+
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            setup.run(
+                ["python", "-c", "print('x')", "harmless"],
+                env=dict(os.environ),
+                capture=True,
+            )
+        printed = buffer.getvalue()
+        self.assertIn("harmless", printed)
+        self.assertNotIn("<redacted>", printed)
+
+
+class NoStartTests(unittest.TestCase):
+    """`--no-start` writes .env and stops.
+
+    Regression: it used to call print_next_steps(), which says "your site is
+    running", gives an admin URL, and points at a router-hotspot/ folder that is
+    only written later. Every one of those claims was false, and an operator
+    acting on them would be debugging a site that does not exist.
+    """
+
+    @staticmethod
+    def _no_start_block():
+        source = SCRIPT.read_text(encoding="utf-8")
+        marker = source.index("if args.no_start:")
+        return source[marker:marker + 2000]
+
+    def test_no_start_does_not_call_the_running_summary(self):
+        # Searched line by line with comments stripped, because the block
+        # explains this decision in a comment that names the very function it is
+        # careful not to call.
+        block = self._no_start_block()
+        code = "\n".join(
+            line for line in block.splitlines()
+            if not line.lstrip().startswith("#")
+        )
+        self.assertNotRegex(
+            code, r"(?m)^\s*print_next_steps\(",
+            "--no-start must not reuse the 'setup finished' next steps",
+        )
+
+    def test_no_start_does_not_claim_the_site_is_running(self):
+        block = self._no_start_block()
+        code = "\n".join(
+            line for line in block.splitlines()
+            if not line.lstrip().startswith("#")
+        )
+        for claim in ("Your site is running", "The staff admin is at"):
+            self.assertNotIn(claim, code)
+
+    def test_no_start_tells_the_operator_what_to_do_instead(self):
+        code = self._no_start_block()
+        self.assertIn("Nothing has been started", code)
+        self.assertIn("docker compose up -d", code)
+        # It must say the state is unfinished, not imply there is an admin user.
+        self.assertIn("no admin user", code)
+
+    def test_the_shared_next_steps_still_describe_a_started_stack(self):
+        """The started path keeps its normal, accurate summary."""
+        source = SCRIPT.read_text(encoding="utf-8")
+        self.assertIn("Your site is running", source)
+        self.assertIn("print_next_steps(answers, env_path, generated_password)",
+                      source)
+
 
 class ScriptContractTests(SimpleTestCase):
     def test_the_script_is_stdlib_only(self):

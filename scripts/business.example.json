@@ -29,11 +29,15 @@
   "_radius_note": "Leave empty to have one generated. It must match your router exactly.",
   "wg_bind_ip": "10.66.0.1",
 
-  "compose_project": "hotspot",
-  "_compose_project_note": [
+  "project": "hotspot",
+  "_project_note": [
     "Must be unique per install on one machine. The cloud provisioner uses the",
-    "tenant slug, e.g. 'acme', so two businesses never share containers or volumes."
+    "tenant slug, e.g. 'acme', so two businesses never share containers or volumes.",
+    "This is the flag --project."
   ],
-  "gunicorn_bind_host": "127.0.0.1",
-  "_gunicorn_note": "127.0.0.1 means only a reverse proxy can reach it. That is what you want."
+  "bind_host": "127.0.0.1",
+  "_bind_host_note": [
+    "127.0.0.1 means only a reverse proxy can reach it. That is what you want.",
+    "This is the flag --bind-host."
+  ]
 }

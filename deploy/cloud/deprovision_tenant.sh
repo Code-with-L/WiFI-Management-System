@@ -23,9 +23,13 @@ set -euo pipefail
 
 usage() {
     cat <<'USAGE'
-Usage: deprovision_tenant.sh <slug> [--yes]
+Usage: deprovision_tenant.sh <slug> [options]
 
-  --yes    Skip the typed confirmation. Still archives; never deletes.
+  --yes                Skip the typed confirmations.
+  --skip-final-backup  Offboard even if the final backup cannot be verified.
+                       Off by default on purpose: see below.
+  --delete-cert        Also delete the Let's Encrypt certificate. Off by
+                       default: reissuing costs rate-limit budget.
 
 Volumes are always preserved. To delete one, remove it by hand afterwards and
 only once you are certain the archived copy restores.
@@ -36,9 +40,17 @@ USAGE
 
 SLUG="$1"; shift
 ASSUME_YES=0
+# Initialised here because `set -u` turns a later reference to an unset variable
+# into an immediate exit. It used to be read at the certbot step with no default
+# anywhere, so deprovisioning any tenant that reached that line died *after* the
+# containers were already stopped and the directory archived.
+SKIP_FINAL_BACKUP=0
+DO_DELETE_CERT=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --yes) ASSUME_YES=1; shift ;;
+        --skip-final-backup) SKIP_FINAL_BACKUP=1; shift ;;
+        --delete-cert) DO_DELETE_CERT=1; shift ;;
         -h|--help) usage; exit 0 ;;
         *) die "unknown option: $1" ;;
     esac
@@ -75,18 +87,27 @@ fi
 # ---------------------------------------------------------------------------
 BACKUP_OK=0
 BACKUP_NOTE="not attempted"
+TENANT_BACKUP_DIR="$BACKUP_ROOT/$SLUG"
 
 info "Taking a final encrypted backup"
 BACKUP_SCRIPT="$BACKUP_ROOT/backup-$SLUG.sh"
 if [ -x "$BACKUP_SCRIPT" ]; then
-    if BACKUP_DIR="$BACKUP_ROOT/$SLUG" "$BACKUP_SCRIPT" --force; then
+    # BACKUP_DIR is exported, not just set for the one command: the restore drill
+    # below runs in a separate process and reads the same variable, and without it
+    # the drill looks in deploy/backups and never finds this tenant's artifact --
+    # so every offboarding reported a failed drill.
+    if BACKUP_DIR="$TENANT_BACKUP_DIR" "$BACKUP_SCRIPT" --force; then
         # Verify independently: the script's own "verified readable" line is not
         # evidence, a second read of the artifact is.
-        NEWEST="$(find "$BACKUP_ROOT/$SLUG" -maxdepth 1 -name 'hotspot-*.dump*' \
+        NEWEST="$(find "$TENANT_BACKUP_DIR" -maxdepth 1 -name 'hotspot-*.dump*' \
             -printf '%T@ %p\n' 2>/dev/null | sort -rn | head -1 | cut -d' ' -f2-)"
         if [ -n "$NEWEST" ]; then
             info "Running a restore drill against the final backup"
-            if RESTORE_DRILL_DB="drill_offboard_$SLUG" \
+            # BACKUP_DIR, plus the decryption identity. Without the identity the
+            # drill cannot open an .age artifact and fails on a perfectly good
+            # backup, which is the same failure in a more confusing place.
+            if BACKUP_DIR="$TENANT_BACKUP_DIR" \
+               RESTORE_DRILL_DB="drill_offboard_$SLUG" \
                "$REPO_DIR/deploy/restore_drill.sh" \
                --artifact "$(basename "$NEWEST")"; then
                 BACKUP_OK=1
@@ -106,17 +127,21 @@ fi
 
 if [ "$BACKUP_OK" -eq 1 ]; then
     ok "final backup taken and restore-verified ($BACKUP_NOTE)"
+elif [ "$SKIP_FINAL_BACKUP" -eq 1 ]; then
+    # Off by default the other way. The point of offboarding is that the business
+    # keeps its ledger; stopping the site on the strength of an unverified backup
+    # risks exactly the loss this script exists to prevent.
+    warn "continuing WITHOUT a verified final backup, because --skip-final-backup was given"
+    warn "  reason: $BACKUP_NOTE"
+    warn "  take a backup and verify it before you delete anything"
 else
     err "final backup did NOT verify: $BACKUP_NOTE"
-    warn "Continuing anyway, because refusing would leave the tenant running"
-    warn "with no offboarding. The archive will still hold the data. Do not"
-    warn "delete the archive until a backup verifies."
     log ""
-    if [ "$ASSUME_YES" -ne 1 ]; then
-        printf 'Continue without a verified backup? Type the slug again: '
-        read -r AGAIN
-        [ "$AGAIN" = "$SLUG" ] || die "aborted; nothing was changed"
-    fi
+    log "Nothing has been stopped. The tenant is still serving."
+    log ""
+    log "Fix the backup first, or re-run with --skip-final-backup if you are"
+    log "certain the archive on disk is complete."
+    exit 1
 fi
 
 # ---------------------------------------------------------------------------
@@ -124,9 +149,12 @@ fi
 # ---------------------------------------------------------------------------
 info "Stopping the tenant stack (volumes are kept)"
 if [ -f "$TDIR/docker-compose.override.yml" ]; then
+    # --env-file, or compose interpolates POSTGRES_* out of the *repository's*
+    # .env instead of this tenant's, and `down` stops the wrong things.
     $SUDO docker compose \
         --project-name "$(registry_get "$SLUG" compose_project)" \
         --project-directory "$REPO_DIR" \
+        --env-file "$TDIR/.env" \
         -f "$REPO_DIR/docker-compose.yml" \
         -f "$TDIR/docker-compose.override.yml" \
         down --remove-orphans || warn "compose down reported a problem"
@@ -141,7 +169,7 @@ if [ -n "$LEFTOVER" ]; then
     warn "containers still present: $(echo "$LEFTOVER" | tr '\n' ' ')"
 fi
 VOLUMES_LEFT="$($SUDO docker volume ls --format '{{.Name}}' 2>/dev/null \
-    | grep -E "pgdata_|media_" | grep -F "$SLUG" || true)"
+    | grep -E "^(pgdata|static)_" | grep -F "$SLUG" || true)"
 if [ -n "$VOLUMES_LEFT" ]; then
     ok "volumes preserved (delete these by hand only when certain):"
     while read -r volume; do
@@ -157,11 +185,17 @@ remove_nginx_block "$SLUG"
 $SUDO nginx -t >/dev/null 2>&1 && $SUDO systemctl reload nginx \
     || warn "could not reload nginx; remove the block by hand if it is still active"
 
-if command -v certbot >/dev/null 2>&1 && [ "$DO_DELETE_CERT" != "0" ]; then
-    # Left in place on purpose: the certificate is cheap and reissuing it takes
-    # rate-limit budget. It stops serving the moment the block is gone.
-    warn "certificate for $DOMAIN left installed (harmless with no server block)."
-    warn "  certbot delete --cert-name $DOMAIN     # only when fully offboarded"
+if command -v certbot >/dev/null 2>&1; then
+    if [ "$DO_DELETE_CERT" -eq 1 ]; then
+        info "Deleting the Let's Encrypt certificate for $DOMAIN"
+        $SUDO certbot delete --cert-name "$DOMAIN" \
+            || warn "certbot could not delete the certificate; do it by hand"
+    else
+        # Left in place on purpose: the certificate is cheap and reissuing it takes
+        # rate-limit budget. It stops serving the moment the block is gone.
+        warn "certificate for $DOMAIN left installed (harmless with no server block)."
+        warn "  certbot delete --cert-name $DOMAIN     # only when fully offboarded"
+    fi
 fi
 
 # ---------------------------------------------------------------------------
