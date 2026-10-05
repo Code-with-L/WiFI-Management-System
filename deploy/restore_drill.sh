@@ -103,8 +103,16 @@ if [ "$FROM_OFFSITE" -eq 1 ]; then
     SOURCE="$FETCHED"
 else
     if [ -z "$ARTIFACT" ]; then
-        # basename, so the value can be joined onto BACKUP_DIR below without
-        # producing a doubled path.
+        # Newest artifact by name, which is a timestamp, so sorting by name is
+        # sorting by age.
+        #
+        # The glob is safe here even though shellcheck suggests find -print0:
+        # every artifact in this directory is written by deploy/backup.sh as
+        # hotspot-YYYY-MM-DD-HHMM.dump with an optional .age or .gpg suffix, so
+        # there is no space or newline to mis-split. An attacker who could
+        # already write into the backup directory could do considerably worse
+        # than confuse this listing.
+        # shellcheck disable=SC2011
         ARTIFACT=$(ls -1 "$BACKUP_DIR"/hotspot-*.dump "$BACKUP_DIR"/hotspot-*.dump.age \
                         "$BACKUP_DIR"/hotspot-*.dump.gpg 2>/dev/null \
                    | xargs -r -n1 basename 2>/dev/null | sort -r | head -1)

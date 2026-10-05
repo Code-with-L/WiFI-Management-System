@@ -67,6 +67,74 @@ jobs:
       - name: Check for unused imports and undefined names
         run: python -m pyflakes .
 
+  shell:
+    name: Shell scripts
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      # The provisioning scripts decide which business gets which port, subnet
+      # and secret. Their bugs do not show up as import errors or Python
+      # assertion failures; they show up as one tenant reading another's ledger,
+      # or as a script that dies on the first secret it tries to generate. So
+      # they get their own job rather than being trusted.
+      - name: shellcheck
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq shellcheck
+          shellcheck --version
+          # Warning level and above. `-x` follows the `source` directives so a
+          # sourced lib.sh is analysed in the context of the script that uses it.
+          shellcheck -x -s bash -S warning deploy/cloud/*.sh \
+            deploy/cloud/tests/*.sh \
+            deploy/backup.sh deploy/restore_drill.sh entrypoint.sh
+
+      # Every script must parse as bash. They are bash, not sh: `sh -n` fails on
+      # `${x//y/z}` and process substitution, so a passing sh check would be
+      # meaningless.
+      - name: Parse every script as bash
+        run: |
+          for f in deploy/cloud/*.sh deploy/cloud/tests/*.sh deploy/backup.sh \
+                   deploy/restore_drill.sh entrypoint.sh; do
+            bash -n "$f" && echo "ok    $f"
+          done
+
+      # The real unit tests for allocation, the registry and secret generation.
+      # No Docker and no root needed, so this runs anywhere CI does.
+      - name: Cloud library unit tests
+        run: bash deploy/cloud/tests/lib_test.sh
+
+      - name: The tenant override must not leak the repository's secrets
+        run: |
+          sudo apt-get install -y -qq docker-compose-plugin
+          docker compose version
+          # The single most dangerous file in the project. It is checked against
+          # the real compose merge rules rather than by reading the YAML back,
+          # because compose APPENDS env_file lists instead of replacing them: an
+          # override that merely lists the tenant's file still leaves the
+          # repository's .env merged underneath it.
+          bash deploy/cloud/tests/override_test.sh
+
+  docs:
+    name: Documentation
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+
+      # The operational docs are the only thing an operator has at 2am. A
+      # missing one is not caught by any other job.
+      - name: Required documents exist and are linked from the README
+        run: |
+          set -euo pipefail
+          for doc in SELF_HOSTING.md CLOUD_OPERATIONS.md; do
+            test -s "$doc" || { echo "::error::$doc is missing or empty"; exit 1; }
+            grep -q "$doc" README.md \
+              || { echo "::error::README does not link to $doc"; exit 1; }
+            echo "ok    $doc"
+          done
+
   test:
     name: Checks and tests
     runs-on: ubuntu-latest

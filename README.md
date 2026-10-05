@@ -1034,18 +1034,49 @@ place deliberately. Each is a real weakness, not an oversight:
 |-- radius/                   FreeRADIUS schema, sync services, accounting ingest
 |-- deploy/                   FreeRADIUS image, WireGuard, DB role, backup.sh,
                               compose overlay
+|-- deploy/cloud/             multi-tenant provisioning, per-tenant isolation,
+                              updates with rollback, export/import
+|-- scripts/                  setup.py, the first-install wizard
 |-- hotspot/                  Django project: settings, celery app, urls, wsgi/asgi
-|-- .github/workflows/ci.yml  lint, checks + tests, docker build
+|-- .github/workflows/ci.yml  lint, checks + tests, shell scripts, docker build
 |-- Dockerfile                web image, runs as a non-root user
 |-- docker-compose.yml        web + worker + beat + db + redis with healthchecks
 |-- requirements.txt          pinned runtime dependencies
 |-- requirements-dev.txt      pinned development-only tooling
+|-- SELF_HOSTING.md           tickable checklist for one business on its own machine
+|-- CLOUD_OPERATIONS.md       one stack per business: provision, update, verify
 `-- entrypoint.sh             migrate -> collectstatic -> gunicorn
 ```
+
+## Two ways to run it
+
+The same code, delivered two ways.
+
+**One business on its own machine.** Start with [SELF_HOSTING.md](SELF_HOSTING.md):
+a tickable checklist from an empty directory to taking real payments, including
+nginx, TLS, the router, and the backups you have to prove restore. The wizard
+does the first part:
+
+    python scripts/setup.py
+
+**Several businesses on one server.** See
+[CLOUD_OPERATIONS.md](CLOUD_OPERATIONS.md). Each business gets its own compose
+project, database, Redis, secrets, ports, WireGuard subnet and code directory.
+There is no `business_id` column anywhere in the schema, so isolation is physical
+rather than a `WHERE` clause that a query could forget.
+
+    sudo deploy/cloud/provision_tenant.sh acme wifi.acme.co.ke
+    sudo deploy/cloud/list_tenants.sh
+    sudo deploy/cloud/verify_isolation.sh
+
+That document also states plainly what is *not* isolated, because one server
+means one kernel, one Docker daemon and one nginx for everyone, and pretending
+otherwise would be worse than the gap.
 
 The project is mounted into the `web` container as a volume, so code edits are
 picked up on restart without rebuilding the image. Use `--build` after changing
 dependencies.
+
 
 ## Licence
 
