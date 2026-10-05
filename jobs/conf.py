@@ -50,6 +50,25 @@ RADPOSTAUTH_KEEP_DAYS = _env_int("JOBS_RADPOSTAUTH_KEEP_DAYS", 30)
 ABANDONED_PAYMENT_DAYS = _env_int("JOBS_ABANDONED_PAYMENT_DAYS", 7)
 ABANDONED_REASON = "abandoned"
 
+# --- data retention ----------------------------------------------------------
+# Kenya's Data Protection Act treats a phone number, MAC address and IP address as
+# personal data that must not be kept longer than necessary. These windows
+# decide how long each category is retained. They deliberately never apply to
+# money: no Payment, Invoice or InvoiceItem row is ever deleted, and no money
+# field is ever rewritten. See jobs/retention.py.
+#
+# 365 days keeps a full year of usage history, which is longer than most
+# operators need for disputes but comfortably inside a defensible "necessary"
+# window.
+RETENTION_SESSIONS_DAYS = _env_int("RETENTION_SESSIONS_DAYS", 365)
+# Raw Safaricom callbacks are the most sensitive thing stored: the payload
+# contains the customer's MSISDN. Only the amount and receipt are kept, because
+# those are what reconciliation needs.
+RETENTION_RAW_CALLBACK_DAYS = _env_int("RETENTION_RAW_CALLBACK_DAYS", 90)
+# Rows handled per statement, so a large backlog does not become one long
+# transaction.
+RETENTION_BATCH_SIZE = _env_int("RETENTION_BATCH_SIZE", 500)
+
 # --- dashboard ---------------------------------------------------------------
 # Pending payments older than this show on the System health panel.
 DASHBOARD_STUCK_PAYMENT_SECONDS = _env_int("JOBS_DASHBOARD_STUCK_PAYMENT_SECONDS", 10 * 60)

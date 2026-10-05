@@ -30,7 +30,7 @@ from radius import accounting
 from radius import services as radius_services
 from radius.models import Radpostauth
 
-from . import alerts, conf, status
+from . import alerts, conf, retention, status
 from .locks import task_lock
 
 log = logging.getLogger(__name__)
@@ -117,6 +117,30 @@ def cleanup():
         )
 
     return run_locked("jobs.cleanup", body)
+
+
+@shared_task(name="jobs.retention", soft_time_limit=900, time_limit=1200)
+def retention_sweep():
+    """Apply the data-retention windows: drop old session rows, redact old callbacks.
+
+    Scheduled daily and early, because on a busy hotspot this is the only thing
+    keeping `radacct`, `SessionLog` and the stored callbacks from growing without
+    bound. Deletes are batched and redaction skips anything already clean, so a
+    second run in the same day is a no-op rather than a second pass over the
+    whole table.
+
+    No money is touched: no Payment, Invoice or InvoiceItem row is deleted, and
+    `amount`, `mpesa_receipt`, `result_code` and `status` are never rewritten.
+    """
+    def body():
+        stats = retention.run_retention(
+            sessions_days=conf.RETENTION_SESSIONS_DAYS,
+            callback_days=conf.RETENTION_RAW_CALLBACK_DAYS,
+            batch_size=conf.RETENTION_BATCH_SIZE,
+        )
+        return stats.as_dict()
+
+    return run_locked("jobs.retention", body)
 
 
 @shared_task(name="jobs.alert_manual_review")

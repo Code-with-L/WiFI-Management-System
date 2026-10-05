@@ -687,36 +687,246 @@ Implemented and tested:
 - Billing: invoices, sequential numbering, stock, A4/thermal printing, M-Pesa
   receipts, sales reports with CSV export, and an append-only audit log
 
+## Putting it behind nginx
+
+Gunicorn is published on **loopback only** by default
+(`GUNICORN_BIND_HOST=127.0.0.1`), so the only thing that can reach it is nginx on
+the same host. Do not set `GUNICORN_BIND_HOST=0.0.0.0` outside local
+development: `manage.py check --deploy` raises `core.W002` if you do while
+`DJANGO_DEBUG` is off.
+
+A working `/etc/nginx/sites-available/hotspot`:
+
+```nginx
+server {
+    listen 80;
+    server_name hotspot.example.co.ke;
+    # Certbot's challenge must stay reachable over plain HTTP.
+    location /.well-known/acme-challenge/ { root /var/www/html; }
+    location / { return 301 https://$host$request_uri; }
+}
+
+server {
+    listen 443 ssl http2;
+    server_name hotspot.example.co.ke;
+
+    ssl_certificate     /etc/letsencrypt/live/hotspot.example.co.ke/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/hotspot.example.co.ke/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+
+    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+
+    # A voucher code or a M-Pesa token must never reach a third party in a
+    # Referer header.
+    add_header Referrer-Policy "no-referrer" always;
+
+    # Uploads are small; 5m is generous and bounds a slowloris.
+    client_max_body_size 5m;
+
+    location / {
+        proxy_pass http://127.0.0.1:8000;
+        proxy_http_version 1.1;
+
+        # The two headers the app actually reads. Both matter:
+        #   X-Forwarded-Proto  -> request.is_secure(), so the Secure cookie flag
+        #                         and HSTS behave correctly behind the proxy
+        #   X-Forwarded-For    -> only consulted when the peer's address is in
+        #                         DJANGO_TRUSTED_PROXY_IPS
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+
+        proxy_read_timeout 60s;
+    }
+
+    # Long enough for an interactive admin session, short enough that a stolen
+    # cookie is not useful for long.
+    location = /admin/login/ {
+        limit_req zone=admin burst=10;
+        proxy_pass http://127.0.0.1:8000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+}
+
+# Needs http {} -> limit_req_zone $binary_remote_addr zone=admin:10m rate=10r/m;
+# in the nginx.conf http block, to blunt admin credential stuffing.
+```
+
+Two settings must agree with this, and `check --deploy` will tell you if they
+do not:
+
+```bash
+DJANGO_SECURE_COOKIES=1                  # Secure cookies + HSTS
+DJANGO_SECURE_SSL_REDIRECT=0             # nginx already redirects; leave Django alone
+DJANGO_CSRF_TRUSTED_ORIGINS=https://hotspot.example.co.ke
+DJANGO_TRUSTED_PROXY_IPS=127.0.0.1       # nginx runs on this host
+```
+
+`$proxy_add_x_forwarded_for` **appends**, so the leftmost entry is the real
+client as long as nothing else prepends. That is why the app also checks the
+immediate peer against `DJANGO_TRUSTED_PROXY_IPS`: a client that sends its own
+`X-Forwarded-For` cannot become a trusted peer, so the header it forges is
+ignored. If you change nginx to *set* the header instead, that is still fine.
+
+If you use a containerised proxy (Traefik, Caddy) put its container address in
+`DJANGO_TRUSTED_PROXY_IPS` and update the compose healthcheck accordingly.
+
+## Data retention
+
+Kenya's Data Protection Act treats a phone number, a MAC address and an IP
+address as personal data that must not be kept longer than necessary. The
+`jobs.retention` job runs daily at 03:30 and enforces two windows:
+
+| What | Default | What it does |
+|---|---|---|
+| `radacct`, `SessionLog` | `RETENTION_SESSIONS_DAYS=365` | Deletes **closed** sessions older than the window. Open rows are left to `jobs.close_stale_sessions`, which closes them deliberately and alerts when it cannot. |
+| `Payment.raw_callback` | `RETENTION_RAW_CALLBACK_DAYS=90` | Replaces the phone number and any other identifier inside the stored Safaricom payload, keeping only `Amount` and `MpesaReceiptNumber` for reconciliation. |
+
+Three properties are enforced by tests in `jobs/tests/test_retention.py`:
+
+- **Money is never touched.** No `Payment`, `Invoice` or `InvoiceItem` row is
+  ever deleted, and `amount`, `mpesa_receipt`, `result_code`, `status`,
+  `Invoice.total`, `InvoiceItem.qty` and `InvoiceItem.unit_price` are never
+  rewritten. `Payment.phone` is also left alone: it is business data, not the
+  callback payload.
+- **Redaction is an allowlist.** Only the two metadata keys reconciliation needs
+  survive, so anything Safaricom adds to that payload later is dropped by
+  default rather than becoming personal data nobody thought about.
+- **Idempotent and batched.** A second run in the same day changes nothing, and
+  work is done in bounded chunks so a large backlog is not one long transaction.
+
+Adjust the windows in `.env`; both are plain integers in days.
+
 ## Backup and restore
 
-**There is no automatic backup.** The `pgdata` volume is the only copy of the
-payment ledger, the voucher ledger, the audit log and the FreeRADIUS tables. The
-pre-launch security audit found no backup mechanism of any kind in the project,
-so `deploy/backup.sh` was added as part of that work.
+The `pgdata` volume is the only copy of the payment ledger, the voucher ledger,
+the audit log and the FreeRADIUS tables. The pre-launch security audit found no
+backup mechanism of any kind in the project, so `deploy/backup.sh` was added as
+part of that work, and it now encrypts and pushes offsite.
+
+`deploy/backup.sh` does three things in order, and verifies each:
+
+1. **dump** — `pg_dump` in custom format, written inside the container and copied
+   out (a shell redirect from `docker compose exec` is not binary-safe
+   everywhere, and a mangled dump that looks like a backup is worse than none).
+   The table of contents is read back before the file is trusted, then read back
+   again after the copy, to catch corruption in transit.
+2. **encrypt** — `age` or `gpg`, keyed from the environment. The plaintext dump
+   is deleted immediately afterwards. The key never lives in this repository.
+3. **push** — `rclone` or `scp` to a second location, then **verified by size**.
+   An unverified upload is an assumption, not a backup.
+
+`radacct` is deliberately **included**, even though it is the largest table.
+Excluding it was tried and rejected: the radius reply/check views reference
+`radacct`, so restoring without it fails with *"relation public.radacct does not
+exist"* and leaves a subtly incomplete schema.
+
+### Setting it up
 
 ```bash
-# One dump into deploy/backups/ (pruned to 14 days by default).
-deploy/backup.sh
+# One-time: an encryption key. Keep the private half OFF this host if you can;
+# it is only needed for restore drills.
+age-keygen -o ~/.age/hotspot.key
+age-keygen -y ~/.age/hotspot.key      # -> BACKUP_AGE_RECIPIENT
 
-# Elsewhere, keeping longer.
-BACKUP_DIR=/mnt/backups BACKUP_DAYS=90 deploy/backup.sh
+# One-time: an offsite destination, either
+rclone config                          # name it, e.g. "gdrive"
+# or just an SSH target you can scp to
 ```
 
-The script dumps in PostgreSQL's custom format, reads the table of contents back
-to prove the file is not corrupt, and only then moves it to its final name. It
-does **not** copy the dump off the machine — a backup on the same disk as the
-database is not a backup. Schedule it and copy `deploy/backups/` elsewhere:
+Then in `.env`:
 
 ```bash
-# crontab -e
-17 3 * * *  /path/to/WiFi/deploy/backup.sh >> /var/log/hotspot-backup.log 2>&1
+BACKUP_AGE_RECIPIENT=age1...
+BACKUP_RCLONE_REMOTE=gdrive:hotspot-backups
+BACKUP_KEEP_DAILY=7
+BACKUP_KEEP_WEEKLY=4
 ```
 
-Restore:
+Retention is `BACKUP_KEEP_DAILY` daily copies plus one per ISO week for
+`BACKUP_KEEP_WEEKLY` weeks, so the weekly copies still exist after the daily
+rotation has dropped them.
+
+### Scheduling
+
+From cron on the host. Note the scripts call `docker compose`, so they need the
+compose project and credentials in the environment:
+
+```bash
+# /etc/cron.d/hotspot-backup
+SHELL=/bin/sh
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+# 03:17 daily: dump, encrypt, upload, prune.
+17 3 * * *  hotspot /srv/hotspot/deploy/backup.sh >> /var/log/hotspot-backup.log 2>&1
+
+# 04:42 on Sundays: prove the offsite copy actually restores.
+42 4 * * 0  hotspot /srv/hotspot/deploy/restore_drill.sh --from-offsite >> /var/log/hotspot-drill.log 2>&1
+```
+
+If you would rather not use cron, add a loop service to a compose override:
+
+```yaml
+# docker-compose.backup.yml
+services:
+  backup:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_DB: ${POSTGRES_DB}
+      PGHOST: db
+    volumes:
+      - .:/repo:ro
+    entrypoint: >
+      sh -c 'while true; do
+        apk add --no-cache age docker-cli docker-cli-compose >/dev/null 2>&1;
+        sh /repo/deploy/backup.sh;
+        sleep 86400;
+      done'
+```
+
+Run it with `docker compose -f docker-compose.yml -f docker-compose.backup.yml up -d`.
+
+### The restore drill
+
+A backup you have never restored is a hypothesis. `deploy/restore_drill.sh`
+proves otherwise and exits non-zero on failure so cron notices:
+
+```bash
+deploy/restore_drill.sh                                  # newest local artifact
+deploy/restore_drill.sh --artifact hotspot-2026-10-04-0317.dump.age
+deploy/restore_drill.sh --from-offsite                   # fetch the newest offsite first
+```
+
+It never touches the live database. It creates a throwaway database, and drops it
+on the way out including on failure. It then checks that what came back is
+actually usable:
+
+- `pg_restore` reported no errors,
+- at least 20 tables are present,
+- every table the application needs exists,
+- the money tables are queryable and their row counts are reported,
+- the `billing_item_*` CHECK constraints survived,
+- the restore is not empty.
+
+The final check matters most: a restore that completes cleanly but yields zero
+rows everywhere is exactly the failure this exists to catch.
+
+### Restoring for real
 
 ```bash
 docker compose stop web worker beat
-docker compose cp deploy/backups/hotspot-YYYY-MM-DD-HHMM.dump db:/tmp/r.dump
+docker compose cp deploy/backups/hotspot-YYYY-MM-DD-HHMM.dump.age db:/tmp/r.dump.age
+# Decrypt inside the db container if that is where age lives, or decrypt locally:
+#   age -d -i ~/.age/hotspot.key -o /tmp/r.dump /tmp/r.dump.age
+docker compose cp /tmp/r.dump db:/tmp/r.dump
 docker compose exec -T db pg_restore -U hotspot -d hotspot \
     --clean --if-exists --no-owner --no-acl /tmp/r.dump
 docker compose exec -T db rm -f /tmp/r.dump
@@ -728,9 +938,10 @@ docker compose exec -T db psql -U hotspot -d hotspot -f /app/deploy/postgres/rad
 docker compose start web worker beat
 ```
 
-This was exercised end to end during the audit: a dump was taken from the running
-stack and restored into a scratch database, which came back with all 41 tables
-and zero errors or warnings. Re-run the drill after any change to the schema.
+Both drill and restore were exercised end to end against a live PostgreSQL
+during development: a dump was taken, encrypted with a real `age` key, the
+plaintext confirmed deleted, then decrypted and restored into a scratch database
+— 41 tables, zero errors, zero warnings.
 
 ## Pre-launch security checklist
 
@@ -741,14 +952,13 @@ actions that cannot be completed or verified from a development machine:
 - [ ] `DJANGO_DEBUG=False` and `DJANGO_SECURE_COOKIES=1` in the production `.env`.
       Note that an *empty* value now correctly means "derive from DEBUG"; this
       used to silently disable Secure cookies and HSTS.
-- [ ] `manage.py check --deploy` passes with the production settings.
-- [ ] Gunicorn is not reachable from the internet. The shipped compose file
-      publishes it on `0.0.0.0:8000`; behind a TLS proxy bind it to loopback
-      with `"127.0.0.1:8000:8000"` so only the proxy can reach it.
-- [ ] `DJANGO_TRUSTED_PROXY_IPS` is set to the proxy's own address, and the
-      proxy is configured to *set* (not append to) `X-Forwarded-For`. Left
-      empty on purpose when there is no proxy: the header is attacker-controlled
-      and trusting it defeats every rate limit.
+- [ ] `manage.py check --deploy` passes. `core.W001` means
+      `DJANGO_TRUSTED_PROXY_IPS` is empty while DEBUG is off — set it if a proxy
+      is in front. `core.W002` means gunicorn is published on every interface.
+- [ ] `REDIS_PASSWORD` set to a fresh 16+ character value. The app refuses to
+      boot without it when DEBUG is off.
+- [ ] nginx installed, configured from the section above, and
+      `DJANGO_TRUSTED_PROXY_IPS` set to its address.
 - [ ] `DJANGO_CSRF_TRUSTED_ORIGINS` covers the public origin.
 - [ ] `RADIUS_SHARED_SECRET` is set, is not the `.env.example` placeholder, and
       matches the router. Without it every disconnect fails silently and
@@ -758,23 +968,22 @@ actions that cannot be completed or verified from a development machine:
       anything on the Docker network write forged `radacct` rows.
 - [ ] `MPESA_CALLBACK_SECRET` is a fresh 32+ character token registered in the
       Daraja dashboard, and `MPESA_ALLOWED_CALLBACK_IPS` is filled in.
-- [ ] Redis has `--requirepass` and `--maxmemory 512mb --maxmemory-policy
-      allkeys-lru`. Sessions are cache-backed, so filling Redis takes down every
-      page at once, and no password means anything on the Docker bridge can
-      rewrite sessions and rate limits. The compose file does not set these.
-- [ ] `RATE_LIMIT` and `PURCHASE_RATE_LIMIT` values are sane for the shop.
+- [ ] `RETENTION_SESSIONS_DAYS` and `RETENTION_RAW_CALLBACK_DAYS` agreed with
+      whoever owns data-protection compliance, and `jobs.retention` is enabled at
+      `/admin/django_celery_beat/periodictask/`.
+- [ ] An `age` or `gpg` key generated, the public recipient in `.env`, and the
+      private identity stored somewhere that is not this host's disk.
+- [ ] An offsite target configured (`BACKUP_RCLONE_REMOTE` or
+      `BACKUP_SSH_TARGET`), `deploy/backup.sh` scheduled from cron, and
+      `deploy/restore_drill.sh --from-offsite` scheduled weekly.
+- [ ] A restore drill has been run on the production host and reported PASS.
 - [ ] Base images are pinned to digests, and the CI actions are pinned to commit
       SHAs. CI is advisory only: there is no branch protection on the free plan.
 - [ ] Log shipping is configured and its access level is reviewed, because the
       callback secret and payment status tokens are deliberately kept out of the
       gunicorn access log and only ever written in redacted form.
-- [ ] A data retention schedule is agreed and `jobs.cleanup` extended to cover
-      `radacct`, `SessionLog` and `Payment.raw_callback`. Today only
-      `Radpostauth` is pruned (30 days); everything else is kept indefinitely,
-      which includes full phone numbers, MAC addresses and IP addresses.
 - [ ] Telegram alert token and chat ID are filled in, and a test alert is
       received.
-- [ ] The restore drill above has been run on the production host.
 
 ## Known limitations carried into production
 

@@ -25,6 +25,8 @@ SCHEDULE = (
      "Write a heartbeat, and alert if Celery or the reconcile job is unhealthy"),
     ("jobs.cleanup", "0 3 * * *",
      "Prune RADIUS auth history and fail abandoned pending payments"),
+    ("jobs.retention", "30 3 * * *",
+     "Apply data-retention windows: drop old session rows, redact old callbacks"),
 )
 
 

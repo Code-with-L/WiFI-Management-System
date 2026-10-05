@@ -20,7 +20,13 @@ venv/
 
 # Backups
 # Database dumps must never be committed: they contain the full payment ledger,
-# customer phone numbers and voucher codes.
+# customer phone numbers and voucher codes. Encrypted artifacts are still
+# excluded, because the decryption key is the only thing protecting them and
+# that key is expected to live outside the repository.
 /deploy/backups/
 *.dump
 *.dump.tmp
+*.dump.age
+*.dump.gpg
+*.age
+*.asc

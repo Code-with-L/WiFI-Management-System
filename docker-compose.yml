@@ -1,9 +1,17 @@
-# Local development stack: Django/gunicorn + PostgreSQL + Redis.
+# Local development and production stack: Django/gunicorn + PostgreSQL + Redis.
 #
 #   docker compose up --build
 #
 # The web container runs `migrate` and `collectstatic` before starting
 # gunicorn (see entrypoint.sh).
+#
+# Two defaults here are deliberately safe for production and overridden for
+# local development; see the README:
+#
+#   GUNICORN_BIND_HOST  host side of the gunicorn port. Defaults to 127.0.0.1 so
+#                       only nginx on this host can reach it. Set 0.0.0.0 to
+#                       reach the site from another machine on your LAN.
+#   REDIS_PASSWORD      required when DJANGO_DEBUG is off. Leave empty locally.
 
 services:
   db:
@@ -24,6 +32,11 @@ services:
   redis:
     image: redis:7-alpine
     restart: unless-stopped
+    environment:
+      # Read by the command below. Redis itself never sees a config file.
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+      REDIS_MAXMEMORY: ${REDIS_MAXMEMORY:-256mb}
+      REDIS_MAXMEMORY_POLICY: ${REDIS_MAXMEMORY_POLICY:-noeviction}
     # Database 0 is the cache and sessions; database 1 is the Celery broker.
     #
     # Persistence is off, which is right for the cache and acceptable for the
@@ -31,9 +44,31 @@ services:
     # scheduled task is idempotent, runs under a Redis lock, and is re-sent by
     # beat within a minute. Turn on `--appendonly yes` only if you would rather
     # pay the disk writes to survive a restart with the queue intact.
-    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    #
+    # `sh -c` rather than exec form so $$REDIS_PASSWORD expands inside the
+    # container. An empty REDIS_PASSWORD yields `--requirepass ""`, which Redis
+    # treats as "no authentication" -- that is the local-development case, and
+    # hotspot/settings.py refuses to start with DEBUG off unless the password is
+    # set and is not the .env.example placeholder.
+    #
+    # maxmemory + noeviction is a deliberate pairing, explained at length in
+    # hotspot/settings.py: Redis refuses writes rather than evicting, so a queued
+    # payment reconciliation or expiry sweep is never silently thrown away. The
+    # cost is that a full cache fails loudly; raise REDIS_MAXMEMORY rather than
+    # switching to allkeys-lru.
+    command:
+      - sh
+      - -c
+      - exec redis-server
+        --save ""
+        --appendonly "no"
+        --requirepass "$$REDIS_PASSWORD"
+        --maxmemory "$$REDIS_MAXMEMORY"
+        --maxmemory-policy "$$REDIS_MAXMEMORY_POLICY"
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      # -a because the server now requires a password. --no-auth-warning keeps
+      # the local empty-password case from logging a warning every 5 seconds.
+      test: ["CMD-SHELL", "redis-cli --no-auth-warning -a \"$$REDIS_PASSWORD\" ping | grep -q PONG"]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -46,10 +81,16 @@ services:
     environment:
       # Service names take precedence over the hostnames used outside Docker.
       POSTGRES_HOST: db
+      # No password in these URLs: hotspot/settings.py injects REDIS_PASSWORD
+      # into the cache and broker URLs, so one env var cannot drift between them.
       REDIS_URL: redis://redis:6379/0
       DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1,web
     ports:
-      - "${GUNICORN_PORT:-8000}:${GUNICORN_PORT:-8000}"
+      # Host side bound to loopback by default. gunicorn itself binds 0.0.0.0
+      # inside the container, because Docker publishes a port by forwarding to
+      # the container's interface -- a gunicorn on 127.0.0.1 in there is
+      # unreachable and the site 502s. The exposure control is this line.
+      - "${GUNICORN_BIND_HOST:-127.0.0.1}:${GUNICORN_PORT:-8000}:${GUNICORN_PORT:-8000}"
     volumes:
       # Live-reload the code without rebuilding the image.
       - .:/app
@@ -74,9 +115,6 @@ services:
     environment:
       POSTGRES_HOST: db
       REDIS_URL: redis://redis:6379/0
-      # Broker on a separate logical database so flushing the cache cannot
-      # discard queued tasks.
-      CELERY_BROKER_URL: redis://redis:6379/1
       DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1,web
     volumes:
       - .:/app
@@ -104,7 +142,6 @@ services:
     environment:
       POSTGRES_HOST: db
       REDIS_URL: redis://redis:6379/0
-      CELERY_BROKER_URL: redis://redis:6379/1
       DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1,web
     volumes:
       - .:/app

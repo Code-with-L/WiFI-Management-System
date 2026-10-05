@@ -166,9 +166,97 @@ if DATABASES["default"]["PASSWORD"] == INSECURE_PLACEHOLDER_DB_PASSWORD:
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 # ---------------------------------------------------------------------------
-# Cache / sessions — Redis
+# Cache / sessions + Celery broker — Redis
 # ---------------------------------------------------------------------------
-REDIS_URL = env("REDIS_URL", "redis://redis:6379/0")
+# Redis holds live staff and customer sessions, every rate-limit counter, the
+# Celery broker and the Daraja OAuth token. It was previously reachable with no
+# password at all: anything that could open a socket on the Docker bridge could
+# read and rewrite all of it. So a password is required outside DEBUG.
+#
+# The password is injected into the URLs rather than being pasted into REDIS_URL
+# by hand, which keeps one secret in one env var and means the cache and the
+# broker cannot drift apart.
+REDIS_PASSWORD = env("REDIS_PASSWORD", "")
+INSECURE_PLACEHOLDER_REDIS_PASSWORD = "change-me"
+
+
+def redis_url_with_password(url, password):
+    """Return `url` with `password` as the credential, unless it has one already.
+
+    An explicit credential in the URL always wins, so an operator who prefers to
+    put the whole URL in the environment is not overridden. That also makes this
+    idempotent, which matters because CELERY_BROKER_URL is derived from the
+    already-credentialed REDIS_URL and would otherwise get a second password
+    glued onto the front.
+    """
+    prefix = "redis://"
+    if not password or not url.startswith(prefix):
+        return url
+    rest = url[len(prefix):]
+    # Already carries a credential: "redis://:secret@host" or
+    # "redis://user:secret@host". Both contain "@" before the first "/".
+    host_and_db, slash, _database = rest.partition("/")
+    if not host_and_db or "@" in host_and_db:
+        return url
+    return f"{prefix}:{password}@{rest}"
+
+
+REDIS_URL = redis_url_with_password(
+    env("REDIS_URL", "redis://redis:6379/0"), REDIS_PASSWORD
+)
+
+if not DEBUG:
+    if not REDIS_PASSWORD:
+        raise RuntimeError(
+            "REDIS_PASSWORD must be set when DJANGO_DEBUG is off. Redis holds live "
+            "sessions, rate-limit counters and the Celery broker; without a "
+            "password anything able to reach it on the Docker network can rewrite "
+            "all three. Generate one with: "
+            'python -c "import secrets; print(secrets.token_urlsafe(24))"'
+        )
+    if REDIS_PASSWORD == INSECURE_PLACEHOLDER_REDIS_PASSWORD:
+        raise RuntimeError(
+            "REDIS_PASSWORD is still the placeholder from .env.example. Replace it "
+            'with: python -c "import secrets; print(secrets.token_urlsafe(24))"'
+        )
+    if len(REDIS_PASSWORD) < 16:
+        raise RuntimeError(
+            "REDIS_PASSWORD must be at least 16 characters. "
+            'Generate one with: python -c "import secrets; print(secrets.token_urlsafe(24))"'
+        )
+
+# ---------------------------------------------------------------------------
+# Redis memory policy
+# ---------------------------------------------------------------------------
+# Redis is capped so a flood of rate-limit keys or session rows cannot grow
+# without bound until the host runs out of memory (which takes down every page
+# at once, because SessionMiddleware needs Redis on every request).
+#
+# `noeviction` is the policy on purpose, and the tradeoff is worth stating
+# plainly:
+#
+#   noeviction   when the cap is reached Redis refuses writes instead of
+#                discarding anything. Queued Celery tasks on db 1 are never
+#                silently dropped, which matters because the payment
+#                reconciliation and expiry sweeps are what stop customers
+#                keeping bandwidth they have not paid for. The cost is that the
+#                cache on db 0 starts returning errors, so new sign-ins and
+#                rate-limit counters fail loudly while the site is already
+#                under abnormal load.
+#
+#   allkeys-lru  would keep memory bounded and the site responsive, but it
+#                evicts indiscriminately across BOTH databases, so it can throw
+#                away a queued payment reconciliation, or a live admin session,
+#                or the rate-limit counter that is currently protecting you. A
+#                quietly dropped money-moving job is far worse than a loud
+#                failure.
+#
+# So: noeviction, plus an alert on Redis memory. If the cache is genuinely full
+# in production, raise REDIS_MAXMEMORY rather than relaxing the policy. To
+# reclaim space safely, the retention job (jobs.retention) prunes radacct and
+# SessionLog, which is where the unbounded growth actually comes from.
+REDIS_MAXMEMORY = env("REDIS_MAXMEMORY", "256mb")
+REDIS_MAXMEMORY_POLICY = env("REDIS_MAXMEMORY_POLICY", "noeviction")
 
 # ---------------------------------------------------------------------------
 # Trusted proxies - controls where the client IP comes from
@@ -181,6 +269,17 @@ REDIS_URL = env("REDIS_URL", "redis://redis:6379/0")
 # When you put nginx/Caddy/Traefik in front, add the proxy's own address here,
 # e.g. DJANGO_TRUSTED_PROXY_IPS=172.18.0.1. Only then is X-Forwarded-For read,
 # and only for requests that actually arrived from that peer.
+#
+# The pairing that matters: this list must be set exactly when a proxy IS in
+# front, and left empty exactly when one is not. Both mistakes are real:
+#   empty with a proxy in front  -> every request appears to come from the
+#                                   proxy, so the per-IP rate limits collapse
+#                                   into one shared bucket;
+#   populated with no proxy      -> X-Forwarded-For becomes attacker-controlled
+#                                   again and any client can forge a new
+#                                   bucket per request.
+# core.checks warns at startup when DEBUG is off and this is empty, because
+# "I put a proxy in front and forgot this" is the common and dangerous case.
 TRUSTED_PROXY_IPS = env_list("DJANGO_TRUSTED_PROXY_IPS")
 
 CACHES = {
@@ -197,8 +296,11 @@ SESSION_CACHE_ALIAS = "default"
 # Celery - background jobs
 # ---------------------------------------------------------------------------
 # The broker lives on the same Redis but a different logical database, so a
-# FLUSHDB on the cache cannot discard queued tasks (and vice versa).
-CELERY_BROKER_URL = env("CELERY_BROKER_URL", REDIS_URL.rsplit("/", 1)[0] + "/1")
+# FLUSHDB on the cache cannot discard queued tasks (and vice versa). The
+# password is injected the same way as for the cache, so one env var covers both.
+CELERY_BROKER_URL = redis_url_with_password(
+    env("CELERY_BROKER_URL", REDIS_URL.rsplit("/", 1)[0] + "/1"), REDIS_PASSWORD
+)
 
 # No task stores its return value, so the result backend is off by default.
 # Setting it (e.g. "django-db") is supported but pointless for these jobs.
@@ -311,6 +413,31 @@ SECURE_COOKIES = env_bool("DJANGO_SECURE_COOKIES", not DEBUG)
 # Enable when the app is reached directly over HTTP. Leave off when a reverse
 # proxy already redirects to HTTPS (the usual production setup).
 SECURE_SSL_REDIRECT = env_bool("DJANGO_SECURE_SSL_REDIRECT", False)
+
+# Where gunicorn listens INSIDE its container, and the debugging error pages
+# Django renders. `ALLOWED_HOSTS` is the real host-header allowlist and is set
+# above; `INTERNAL_IPS` only widens tracebacks to those addresses, so listing the
+# proxy here does not let a client with a forged X-Forwarded-For see internals.
+INTERNAL_IPS = ["127.0.0.1", "::1"]
+
+# Gunicorn's bind address, used by entrypoint.sh. The container-side default is
+# 0.0.0.0 and that is deliberate: Docker publishes a port by forwarding to the
+# container's network interface, so a gunicorn bound to 127.0.0.1 inside the
+# container is unreachable through a published port and the site simply 502s.
+#
+# The control that actually keeps gunicorn off the internet is
+# GUNICORN_BIND_HOST in docker-compose.yml, which binds the HOST side of the
+# published port to loopback by default. Together:
+#
+#   container 0.0.0.0:8000   reachable from the Docker network and from the
+#                            host's loopback publication
+#   host 127.0.0.1:8000      NOT reachable from the LAN or the internet, so only
+#                            nginx on this host can reach it
+#
+# Set GUNICORN_BIND_HOST=0.0.0.0 for local development where you want to reach
+# the site from another machine on your LAN. Never in production.
+GUNICORN_BIND = env("GUNICORN_BIND", f"0.0.0.0:{env_int('GUNICORN_PORT', 8000)}")
+GUNICORN_BIND_HOST = env("GUNICORN_BIND_HOST", "127.0.0.1")
 
 if SECURE_COOKIES:
     SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")

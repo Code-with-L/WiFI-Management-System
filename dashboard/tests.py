@@ -123,21 +123,88 @@ class DashboardNumbersTests(TestCase):
         payment.refresh_from_db()
         return payment
 
+    def pay_at(self, amount, status, when, package=None):
+        """Create a payment stamped at an exact moment."""
+        payment = Payment.objects.create(
+            customer=self.customer,
+            package=package or self.package,
+            amount=Decimal(amount),
+            phone=self.customer.phone,
+            status=status,
+        )
+        Payment.objects.filter(pk=payment.pk).update(created_at=when)
+        payment.refresh_from_db()
+        return payment
+
+    def earlier_this_week(self):
+        """A timestamp inside the current calendar week but before today.
+
+        Note there is no such moment on a Monday: `start_of_week` is
+        Monday-anchored, so the current week is only today and any
+        "N days ago" lands in the previous week. Tests that need an
+        "earlier but same period" timestamp must be anchored to the service's own
+        boundaries, not to relative offsets, or they mean different things on
+        different days of the week.
+        """
+        week_start = services.start_of_week()
+        now = timezone.now()
+        if week_start.date() == timezone.localtime(now).date():
+            return None  # Monday: the week has no earlier part
+        return min(week_start, now - timedelta(minutes=1))
+
     def test_revenue_periods_only_include_success(self):
+        # Both successes are stamped now, so today == week == month and the
+        # assertion is the same on every day of the week. Period nesting is
+        # proven separately, against the service's own boundaries, below.
         self.pay("100.00", Payment.Status.SUCCESS)
-        self.pay("500.00", Payment.Status.SUCCESS, days_ago=2)
+        self.pay("500.00", Payment.Status.SUCCESS)
         self.pay("100.00", Payment.Status.FAILED)
         self.pay("100.00", Payment.Status.PENDING)
         self.pay("100.00", Payment.Status.CANCELLED)
 
         context = services.dashboard_context()
-        # Today only sees the 100.00 payment; the 500.00 one is 2 days old.
         # The failed/pending/cancelled payments never count at all.
-        self.assertEqual(context["revenue_today"], Decimal("100.00"))
+        self.assertEqual(context["revenue_today"], Decimal("600.00"))
         self.assertEqual(context["revenue_week"], Decimal("600.00"))
         self.assertEqual(context["revenue_month"], Decimal("600.00"))
         self.assertEqual(dict(context["payments_by_status"])[Payment.Status.FAILED], 1)
         self.assertEqual(dict(context["payments_by_status"])[Payment.Status.SUCCESS], 2)
+
+    def test_today_is_a_subset_of_the_week(self):
+        """A payment earlier in the same week counts towards the week, not today."""
+        earlier = self.earlier_this_week()
+        if earlier is None:
+            self.skipTest("today is Monday, so the current week has no earlier part")
+        self.pay("100.00", Payment.Status.SUCCESS)
+        self.pay_at("500.00", Payment.Status.SUCCESS, earlier)
+
+        context = services.dashboard_context()
+        self.assertEqual(context["revenue_today"], Decimal("100.00"))
+        self.assertEqual(context["revenue_week"], Decimal("600.00"))
+        self.assertEqual(context["revenue_month"], Decimal("600.00"))
+
+    def test_the_week_is_a_calendar_week_not_a_rolling_seven_days(self):
+        """Revenue for "this week" means Monday onwards, not the last 7 days.
+
+        Worth pinning down, because the two definitions disagree at the start of
+        the week: a payment from Sunday is inside a rolling 7-day window but
+        outside a Monday-anchored one.
+        """
+        week_start = services.start_of_week()
+        # A moment just before this week's Monday.
+        previous_week = week_start - timedelta(seconds=1)
+        self.pay_at("500.00", Payment.Status.SUCCESS, previous_week)
+        self.pay("100.00", Payment.Status.SUCCESS)
+
+        context = services.dashboard_context()
+        self.assertEqual(
+            context["revenue_week"], Decimal("100.00"),
+            "a payment from before Monday must not count towards this week",
+        )
+        self.assertEqual(
+            context["revenue_month"], Decimal("600.00"),
+            "but it is still inside the month",
+        )
 
     def test_revenue_last_month_excluded_from_month(self):
         self.pay("100.00", Payment.Status.SUCCESS)

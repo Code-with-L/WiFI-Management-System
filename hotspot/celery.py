@@ -21,6 +21,19 @@ app = Celery("hotspot")
 # All Celery configuration lives in Django settings under the CELERY_ prefix.
 app.config_from_object("django.conf:settings", namespace="CELERY")
 
+# Explicit, because Celery also honours the legacy uppercase environment
+# variables (CELERY_BROKER_URL and friends) as a fallback, and those come
+# straight from the process environment. In docker-compose the broker URL is
+# set there without a password, because hotspot/settings.py is what injects
+# REDIS_PASSWORD into it. Left to the env fallback, the worker silently
+# connected with no password and failed once Redis required one. Assigning from
+# Django settings makes settings the single source of truth.
+from django.conf import settings  # noqa: E402  (needs the fixup above)
+
+app.conf.broker_url = settings.CELERY_BROKER_URL
+if settings.CELERY_RESULT_BACKEND:
+    app.conf.result_backend = settings.CELERY_RESULT_BACKEND
+
 # Picks up jobs.tasks, where every shared_task is declared.
 app.autodiscover_tasks()
 
