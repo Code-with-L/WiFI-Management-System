@@ -6,6 +6,7 @@ insecure default.
 """
 
 import os
+import sys
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -207,6 +208,38 @@ def redis_url_with_password(url, password):
 REDIS_URL = redis_url_with_password(
     env("REDIS_URL", "redis://redis:6379/0"), REDIS_PASSWORD
 )
+
+
+def redis_url_with_db(url, db):
+    """Return `url` pointed at logical database `db`.
+
+    Used to keep the test suite off the database the running containers use.
+    """
+    if not url.startswith("redis://"):
+        return url
+    head, slash, _existing = url.rpartition("/")
+    if not slash or not head:
+        return url
+    return f"{head}/{db}"
+
+
+# The test suite gets its own logical Redis database, and this is not optional.
+#
+# Roughly 45 tests call `cache.clear()`, which is FLUSHDB: it wipes every key in
+# the database it is pointed at. Against the live database that logs out every
+# staff and customer session and clears the job anti-overlap locks, so two
+# overlapping runs of the same sweep become possible. It also explains an
+# intermittent health-check failure, where the live worker's one-per-minute
+# heartbeat landed between a test's `cache.delete()` and its assertion.
+#
+# A separate database is not a perfect isolation boundary -- it is the same
+# Redis server -- but it removes the cross-talk, and `cache.clear()` inside a
+# test can no longer disturb a running install.
+_RUNNING_TESTS = any("test" in arg for arg in sys.argv[:1]) or (
+    len(sys.argv) > 1 and "test" in sys.argv[1]
+)
+if _RUNNING_TESTS:
+    REDIS_URL = redis_url_with_db(REDIS_URL, env_int("TEST_REDIS_DB", 15))
 
 if not DEBUG:
     if not REDIS_PASSWORD:

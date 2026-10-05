@@ -167,14 +167,21 @@ class RedisProductionGuardTests(_ReloadSettingsMixin, SimpleTestCase):
         os.environ.pop("REDIS_PASSWORD", None)
         try:
             settings = importlib.reload(importlib.import_module("hotspot.settings"))
-            # Compare against whatever is configured rather than a hardcoded
-            # host: this runs against the `redis` service in Docker and against
-            # 127.0.0.1 in CI. The point is that the URL is passed through
-            # untouched, not which host it names.
-            self.assertEqual(settings.REDIS_URL, configured_url)
-            # A credential would show up as userinfo before the "@".
+
+            # Asserted as properties rather than by string equality, because the
+            # module also rewrites the database number when running tests, so a
+            # literal comparison against the raw environment value is not the
+            # thing under test and broke whenever that rewrite moved.
             authority = settings.REDIS_URL.removeprefix("redis://").split("/")[0]
-            self.assertNotIn("@", authority)
+            self.assertNotIn(
+                "@", authority,
+                "an empty password must leave the URL without credentials",
+            )
+            configured_host = configured_url.removeprefix("redis://").split("/")[0]
+            self.assertEqual(
+                authority, configured_host,
+                "the host and port must pass through untouched",
+            )
         finally:
             for key, value in saved.items():
                 if value is None:
@@ -182,6 +189,45 @@ class RedisProductionGuardTests(_ReloadSettingsMixin, SimpleTestCase):
                 else:
                     os.environ[key] = value
             importlib.reload(importlib.import_module("hotspot.settings"))
+
+
+class TestCacheIsolationTests(SimpleTestCase):
+    """The test suite must not share a Redis database with the running stack.
+
+    Roughly 45 tests call `cache.clear()`, which is FLUSHDB. Pointed at the live
+    database that logs out every session and clears the job anti-overlap locks;
+    it also produced an intermittent health-check failure when the running
+    worker's one-per-minute heartbeat landed mid-assertion.
+    """
+
+    def test_tests_run_on_their_own_redis_database(self):
+        from hotspot import settings as settings_module
+
+        database = settings_module.REDIS_URL.rpartition("/")[2]
+        self.assertEqual(
+            database, str(settings_module.env_int("TEST_REDIS_DB", 15)),
+            "manage.py test must not use the database the containers use",
+        )
+
+    def test_the_helper_points_a_url_at_another_database(self):
+        from hotspot.settings import redis_url_with_db
+
+        self.assertEqual(
+            redis_url_with_db("redis://redis:6379/0", 15), "redis://redis:6379/15"
+        )
+        # Credentials are preserved.
+        self.assertEqual(
+            redis_url_with_db("redis://:pw@redis:6379/0", 9),
+            "redis://:pw@redis:6379/9",
+        )
+
+    def test_a_non_redis_url_is_left_alone(self):
+        from hotspot.settings import redis_url_with_db
+
+        self.assertEqual(
+            redis_url_with_db("unix:///tmp/redis.sock", 15),
+            "unix:///tmp/redis.sock",
+        )
 
 
 class RedisMemoryPolicyTests(SimpleTestCase):
