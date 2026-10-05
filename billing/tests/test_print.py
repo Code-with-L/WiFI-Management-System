@@ -4,6 +4,8 @@ from django.test import TestCase
 from django.urls import reverse
 
 from billing import permissions, services
+from django.core.cache import cache
+from core.models import BusinessProfile
 from billing.models import AuditLog, PrintLog
 
 from .helpers import make_product, make_staff
@@ -106,6 +108,23 @@ class PrintViewTests(TestCase):
         self.assertEqual(self.client.get(url).status_code, 403)
 
     def test_the_print_page_carries_business_details_from_settings(self):
+        """The environment still reaches the invoice when there is no profile row.
+
+        Branding precedence is: BusinessProfile row, then environment, then a
+        built-in default. Once the row exists (the setup wizard and the data
+        migration both create it) the row wins, because it is what a shop owner
+        edits in the admin. This test covers the second step of that chain, so it
+        removes the row first; `test_the_profile_row_overrides_settings` in
+        core/tests/test_branding.py covers the first.
+
+        The cache is cleared on the way out because `get_profile()` caches a
+        *miss* for 30 seconds. That is right in production, but the transaction
+        rollback restores the row for the next test while the negative entry
+        survives in the shared Redis, which would make this test's cleanup leak
+        into whichever test runs next.
+        """
+        BusinessProfile.objects.all().delete()
+        self.addCleanup(cache.clear)
         with self.settings(BILLING_BUSINESS_NAME="Kakamega Wifi Ltd",
                            BILLING_ADDRESS="Oginga Odinga Street",
                            BILLING_KRA_PIN="P051234567X"):

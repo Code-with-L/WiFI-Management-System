@@ -9,7 +9,7 @@
   <div class="card">
     <table class="kv">
       <tr><th>{{ t.confirm_package }}</th><td>{{ package.name }}</td></tr>
-      <tr><th>{{ t.price }}</th><td>KES {{ package.price|floatformat:0 }}</td></tr>
+      <tr><th>{{ t.price }}</th><td>{{ currency_label }} {{ package.price|floatformat:0 }}</td></tr>
       <tr><th>{{ t.speed }}</th><td>{{ package.speed_down_kbps }} / {{ package.speed_up_kbps }} kbps</td></tr>
       <tr><th>{{ t.data }}</th><td>{{ package.data_limit_display }}</td></tr>
       <tr><th>{{ t.devices }}</th><td>{{ package.max_devices }}</td></tr>

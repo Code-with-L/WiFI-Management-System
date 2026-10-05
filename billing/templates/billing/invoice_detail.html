@@ -5,7 +5,7 @@
 <div class="billing-bar">
   <h1>{{ invoice.number }}</h1>
   <span class="status status-{{ invoice.status }}">{{ invoice.get_status_display }}</span>
-  <span class="totals">KES {{ invoice.total|floatformat:2 }}</span>
+  <span class="totals">{{ currency_label }} {{ invoice.total|floatformat:2 }}</span>
 </div>
 
 {% if invoice.status == "void" %}

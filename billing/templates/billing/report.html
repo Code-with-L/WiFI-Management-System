@@ -18,9 +18,9 @@
 </form>
 
 <ul class="stats billing">
-  <li><div class="label">Sales</div><div class="value">KES {{ total|floatformat:2 }}</div>
+  <li><div class="label">Sales</div><div class="value">{{ currency_label }} {{ total|floatformat:2 }}</div>
       <div class="muted">{{ count }} invoice{{ count|pluralize }}</div></li>
-  <li><div class="label">Voided (excluded)</div><div class="value">KES {{ void_total|floatformat:2 }}</div>
+  <li><div class="label">Voided (excluded)</div><div class="value">{{ currency_label }} {{ void_total|floatformat:2 }}</div>
       <div class="muted">{{ void_count }} voided</div></li>
   <li><div class="label">Invoices in range</div><div class="value">{{ invoice_count }}</div></li>
   <li><div class="label">Drafts (not sales)</div><div class="value">{{ draft_count }}</div></li>

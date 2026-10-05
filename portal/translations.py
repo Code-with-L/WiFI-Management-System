@@ -15,6 +15,7 @@ STRINGS = {
     "en": {
         "site_name": "WiFi Hotspot",
         "tagline": "Fast internet, pay with M-Pesa",
+        "need_help": "Need help?",
         "nav_plans": "Packages",
         "nav_account": "My account",
         "nav_login": "Sign in",
@@ -128,6 +129,7 @@ STRINGS = {
     "sw": {
         "site_name": "WiFi Hotspot",
         "tagline": "Mtandao wa haraka, lipa kwa M-Pesa",
+        "need_help": "Unahitaji msaada?",
         "nav_plans": "Vifurushi",
         "nav_account": "Akaunti yangu",
         "nav_login": "Ingia",

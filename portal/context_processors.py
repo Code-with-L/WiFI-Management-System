@@ -54,4 +54,22 @@ def portal(request):
         "lang": language,
         "t": SimpleLazyObject(lambda: Translator(language)),
         "languages": [{"code": code, "label": LANGUAGE_NAMES[code]} for code in LANGUAGES],
+        # The shop's own welcome copy, in the language this visitor picked.
+        # Deliberately here rather than in the global branding processor: the
+        # project-level LANGUAGE_CODE is the default, not the session choice, so
+        # reading it globally would ignore the language switch entirely.
+        "welcome_text": SimpleLazyObject(lambda: welcome_copy(language)),
     }
+
+
+def welcome_copy(language):
+    """The business's welcome text for `language`, falling back to the other one.
+
+    Showing English to a Kiswahili visitor beats showing nothing at all when only
+    one of the two has been written.
+    """
+    from core import branding
+
+    field = "welcome_sw" if language.startswith("sw") else "welcome_en"
+    other = "welcome_en" if field == "welcome_sw" else "welcome_sw"
+    return branding.profile_value(field, "") or branding.profile_value(other, "")

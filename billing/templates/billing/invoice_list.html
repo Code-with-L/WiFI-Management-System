@@ -38,7 +38,7 @@
         </td>
         <td>{% if invoice.source_payment_id %}M-Pesa{% else %}Counter{% endif %}</td>
         <td>{{ invoice.get_payment_method_display }}</td>
-        <td class="num">KES {{ invoice.total|floatformat:2 }}</td>
+        <td class="num">{{ currency_label }} {{ invoice.total|floatformat:2 }}</td>
         <td>{% if invoice.issued_at %}{{ invoice.issued_at|date:"Y-m-d H:i" }}{% else %}-{% endif %}</td>
         <td>
           <a class="btn" href="{% url 'billing:invoice-print' invoice.pk %}">Print</a>

@@ -125,14 +125,17 @@ TEMPLATES = [
         "DIRS": [BASE_DIR / "templates"],
         "APP_DIRS": True,
         "OPTIONS": {
-            "context_processors": [
-                "django.template.context_processors.debug",
-                "django.template.context_processors.request",
-                "django.contrib.auth.context_processors.auth",
-                "django.contrib.messages.context_processors.messages",
-                # Exposes `t` (translator) and `lang` to portal templates.
-                "portal.context_processors.portal",
-            ],
+                "context_processors": [
+                    "django.template.context_processors.debug",
+                    "django.template.context_processors.request",
+                    "django.contrib.auth.context_processors.auth",
+                    "django.contrib.messages.context_processors.messages",
+                    # Exposes `t` (translator) and `lang` to portal templates.
+                    "portal.context_processors.portal",
+                    # Exposes `business` (the per-install BusinessProfile) to
+                    # every template: portal, invoices, dashboard and admin.
+                    "core.context_processors.business",
+                ],
         },
     },
 ]
@@ -342,6 +345,21 @@ ALERT_EMAIL_TO = env("ALERT_EMAIL_TO", "")
 DEFAULT_FROM_EMAIL = env("DEFAULT_FROM_EMAIL", "hotspot@localhost")
 
 # ---------------------------------------------------------------------------
+# Branding - what this install calls itself
+# ---------------------------------------------------------------------------
+# Defaults for the BusinessProfile singleton, used to seed the row on first run
+# and as a fallback if the row is ever absent. Edit them in the admin; changing
+# them here only affects a fresh install.
+BRANDING_PRIMARY_COLOUR = env("BRANDING_PRIMARY_COLOUR", "#146b3a")
+BRANDING_CURRENCY_LABEL = env("BRANDING_CURRENCY_LABEL", "KES")
+BRANDING_WELCOME_EN = env("BRANDING_WELCOME_EN", "")
+BRANDING_WELCOME_SW = env("BRANDING_WELCOME_SW", "")
+
+# Public hostname of this install. Used to build the Buy button on the router's
+# hotspot login page and as the origin in the printed setup instructions.
+PORTAL_DOMAIN = env("PORTAL_DOMAIN", "")
+
+# ---------------------------------------------------------------------------
 # Billing - what is printed on invoices and receipts
 # ---------------------------------------------------------------------------
 # Only the name is required. A missing address or KRA PIN must not stop a cashier
@@ -383,6 +401,17 @@ CELERY_TIMEZONE = TIME_ZONE
 # ---------------------------------------------------------------------------
 STATIC_URL = "static/"
 STATIC_ROOT = BASE_DIR / "staticfiles"
+
+# Uploaded media (business logos). Kept out of STATIC_ROOT on purpose: STATIC_ROOT
+# is emptied and refilled by `collectstatic` on every container start, so a logo
+# placed there would be deleted on the next deploy.
+MEDIA_URL = "media/"
+MEDIA_ROOT = env("DJANGO_MEDIA_ROOT", str(BASE_DIR / "media"))
+
+# Logo upload ceiling, enforced by core.branding.validate_logo_size. An operator
+# uploading a 20 MB phone photo is the failure this prevents.
+BRANDING_LOGO_MAX_BYTES = env_int("BRANDING_LOGO_MAX_BYTES", 512 * 1024)
+
 STORAGES = {
     "default": {"BACKEND": "django.core.files.storage.FileSystemStorage"},
     "staticfiles": {

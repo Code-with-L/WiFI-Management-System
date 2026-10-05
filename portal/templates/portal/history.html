@@ -25,7 +25,7 @@
             <tr>
               <td>{{ payment.created_at|date:"j M Y" }}</td>
               <td>{{ payment.package.name }}</td>
-              <td>KES {{ payment.amount|floatformat:0 }}</td>
+              <td>{{ currency_label }} {{ payment.amount|floatformat:0 }}</td>
               <td>
                 {% if payment.status == "success" %}
                   <span class="pill ok">{{ t.status_active }}</span>

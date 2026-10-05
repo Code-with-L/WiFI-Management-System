@@ -8,6 +8,11 @@
   <h1>{{ t.choose_plan }}</h1>
   <p class="lede">{{ t.choose_plan_sub }}</p>
 
+  {# The shop's own welcome copy, in the language this visitor picked. Rendered
+     through {{ welcome_text }} rather than {{ business.welcome_en }} so the
+     session language switch is respected. Autoescaped like everything else. #}
+  {% if welcome_text %}<p class="lede">{{ welcome_text }}</p>{% endif %}
+
   {% if not packages %}
     <div class="notice info">{{ t.no_packages }}</div>
   {% endif %}
@@ -16,7 +21,7 @@
     {% for package in packages %}
       <article class="card">
         <h2 class="package-name">{{ package.name }}</h2>
-        <p class="package-price">KES {{ package.price|floatformat:0 }}<br><small>{{ package.duration_display }}</small></p>
+        <p class="package-price">{{ currency_label }} {{ package.price|floatformat:0 }}<br><small>{{ package.duration_display }}</small></p>
         <ul class="specs">
           <li><span class="label">{{ t.speed }}</span><span>{{ package.speed_down_kbps }} / {{ package.speed_up_kbps }} kbps</span></li>
           <li><span class="label">{{ t.data }}</span><span>{{ package.data_limit_display }}</span></li>

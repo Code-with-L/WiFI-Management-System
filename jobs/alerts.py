@@ -113,14 +113,36 @@ def _send_telegram(subject, body):
 
 
 def _send_email(subject, body):
+    """Send the alert email, prefixed with the business name.
+
+    "[Acme WiFi] Payment needs manual review" is routable when three shops share
+    one server; a bare "Payment needs manual review" is not.
+    """
+    prefix = alert_prefix()
     sent = send_mail(
-        subject=f"[hotspot] {subject}",
+        subject=f"{prefix} {subject}" if prefix else subject,
         message=body,
         from_email=SENDER_EMAIL,
         recipient_list=[address for address in [settings.ALERT_EMAIL_TO] if address],
         fail_silently=False,
     )
     return bool(sent)
+
+
+def alert_prefix():
+    """The `[Business Name]` prefix, or "" when the name is unknown.
+
+    Imported inside the function because `billing` imports `core`, and importing
+    it at module scope would make `jobs` depend on the billing app's import order.
+    A branding problem must never stop an alert going out.
+    """
+    try:
+        from billing.conf import alert_prefix as _prefix
+
+        return _prefix()
+    except Exception:  # noqa: BLE001 - an alert is more important than a prefix
+        log.warning("Could not read the business name for the alert subject.")
+        return ""
 
 
 def reset_alert_cooldown(kind):

@@ -256,11 +256,14 @@ def invoice_print(request, pk):
         "items": invoice.items.select_related("product", "package").all(),
         "layout": layout,
         "is_duplicate": is_duplicate,
-        "business": {
-            "name": conf.business_name(),
-            "lines": conf.as_lines(),
-            "footer": conf.footer_note(),
-        },
+        # Deliberately NOT a `business` key: the global context processor already
+        # provides `business` as the BusinessProfile, and a dict of the same name
+        # here would silently shadow it. The two derived values the print layout
+        # needs get their own names.
+        "business_lines": conf.as_lines(),
+        "business_footer": conf.footer_note(),
+        "currency_label": conf.currency_label(),
+        "business_logo_url": conf.logo_url(),
         "printed_at": timezone.now(),
     })
 

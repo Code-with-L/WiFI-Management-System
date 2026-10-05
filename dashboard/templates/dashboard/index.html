@@ -118,15 +118,15 @@
   <ul class="stats">
     <li>
       <div class="label">Revenue today</div>
-      <div class="value">KES {{ revenue_today|floatformat:2 }}</div>
+      <div class="value">{{ currency_label }} {{ revenue_today|floatformat:2 }}</div>
     </li>
     <li>
       <div class="label">Revenue this week</div>
-      <div class="value">KES {{ revenue_week|floatformat:2 }}</div>
+      <div class="value">{{ currency_label }} {{ revenue_week|floatformat:2 }}</div>
     </li>
     <li>
       <div class="label">Revenue this month</div>
-      <div class="value">KES {{ revenue_month|floatformat:2 }}</div>
+      <div class="value">{{ currency_label }} {{ revenue_month|floatformat:2 }}</div>
     </li>
     <li>
       <div class="label">Active vouchers</div>
@@ -140,6 +140,10 @@
 
   <div class="chart-wrap">
     <h2 style="margin-top:0;">Revenue &mdash; last 30 days</h2>
+    {# The chart script reads the currency from here rather than having it
+       interpolated into the <script> below. Escaped by Django like any other
+       value, so a business name or currency label can never become code. #}
+    <span id="currency-label" hidden>{{ currency_label }}</span>
     <canvas id="revenue-chart" height="110"></canvas>
   </div>
 
@@ -180,6 +184,11 @@
       if (!canvas || typeof Chart === "undefined") {
         return;
       }
+      // Read from the DOM rather than being interpolated into this script: a
+      // currency label inside a <script> block would be a script-injection sink,
+      // and the dashboard is a staff page. textContent is text, not code.
+      const currency = (document.getElementById("currency-label") || {}).textContent
+        || "KES";
 
       new Chart(canvas, {
         type: "bar",
@@ -187,7 +196,7 @@
           labels: series.map((point) => point.label),
           datasets: [
             {
-              label: "Revenue (KES)",
+              label: "Revenue (" + currency + ")",
               data: series.map((point) => point.total),
               backgroundColor: "rgba(60, 130, 200, 0.75)",
               borderColor: "rgba(40, 100, 160, 1)",
@@ -201,7 +210,7 @@
           scales: {
             y: {
               beginAtZero: true,
-              title: { display: true, text: "KES" },
+              title: { display: true, text: currency },
               ticks: { precision: 0 },
             },
             x: { title: { display: true, text: "Date" } },
@@ -209,7 +218,7 @@
           plugins: {
             tooltip: {
               callbacks: {
-                label: (ctx) => " KES " + ctx.parsed.y.toLocaleString("en-KE"),
+                label: (ctx) => " " + currency + " " + ctx.parsed.y.toLocaleString("en-KE"),
               },
             },
           },

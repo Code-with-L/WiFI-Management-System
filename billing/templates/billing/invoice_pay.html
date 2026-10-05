@@ -4,7 +4,7 @@
 
 <div class="billing-bar">
   <h1>Mark {{ invoice.number }} paid</h1>
-  <span class="totals">KES {{ invoice.total|floatformat:2 }}</span>
+  <span class="totals">{{ currency_label }} {{ invoice.total|floatformat:2 }}</span>
 </div>
 
 <form method="post">

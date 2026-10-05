@@ -4,9 +4,14 @@
   <meta charset="utf-8">
   <!-- viewport-fit=cover keeps the layout inside notches on modern phones. -->
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#146b3a">
+  {# The shop's own colour, so the browser chrome matches the portal. #}
+  <meta name="theme-color" content="{{ business_colour }}">
   <meta name="robots" content="noindex, nofollow">
   <title>{% block title %}{{ t.site_name }}{% endblock %}</title>
+  {# business_colour is validated as a hex triple (or comes from BRANDING_PRIMARY_COLOUR),
+     so this is the one place a stored value reaches a CSS declaration. Nothing
+     else from the profile is interpolated into style or script. #}
+  <style>:root { --brand: {{ business_colour }}; }</style>
   <link rel="stylesheet" href="{% static 'portal/portal.css' %}">
   {% block extrahead %}{% endblock %}
 </head>
@@ -14,7 +19,7 @@
   <header class="site-header">
     <div class="wrap">
       <div class="site-title">
-        <a href="{% url 'portal:packages' %}">{{ t.site_name }}</a>
+        <a href="{% url 'portal:packages' %}">{{ business_name }}</a>
         <div class="lang-switch">
           {% for option in languages %}
             <a href="?lang={{ option.code }}"
@@ -42,7 +47,10 @@
     {% block content %}{% endblock %}
   </main>
 
-  <footer class="site-footer wrap">{{ t.footer_note }}</footer>
+  <footer class="site-footer wrap">
+    {% if support_phone %}<p class="support">{{ t.need_help }}: <a href="tel:{{ support_phone }}">{{ support_phone }}</a></p>{% endif %}
+    {{ t.footer_note }}
+  </footer>
 
   {% block scripts %}{% endblock %}
 </body>
