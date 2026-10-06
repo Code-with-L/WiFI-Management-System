@@ -206,7 +206,8 @@ jobs:
           fi
           exit $STATUS
         env:
-          EXPECTED_MIN_TESTS: 807
+          # 812 as of 303cd41. Raise this in the same commit that adds tests.
+    EXPECTED_MIN_TESTS: 812
 
   docker-build:
     name: Docker image builds
