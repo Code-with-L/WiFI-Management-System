@@ -299,7 +299,7 @@ with open(path) as fh:
     data = json.load(fh)
 t = data["tenants"][slug]
 t["version"] = version
-t["updated"] = datetime.datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ")
+t["updated"] = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 t["last_health"] = "ok"
 print(json.dumps(t))
 PY
@@ -360,7 +360,7 @@ with open(path) as fh:
     data = json.load(fh)
 t = data["tenants"][slug]
 t["version"] = version
-t["updated"] = datetime.datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ")
+t["updated"] = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 t["last_health"] = "rolled-back"
 print(json.dumps(t))
 PY

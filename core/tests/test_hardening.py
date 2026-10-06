@@ -291,12 +291,20 @@ class GunicornExposureTests(_ReloadSettingsMixin, SimpleTestCase):
 
         compose = Path(__file__).resolve().parents[2] / "docker-compose.yml"
         text = compose.read_text(encoding="utf-8")
+        # Comment lines are ignored, as in the Redis test above. The compose file
+        # documents the port-mapping bug it once had, and that prose quotes the
+        # old string verbatim; asserting against the whole file made the
+        # explanation of the bug fail the test that guards against it.
+        active = "\n".join(
+            line for line in text.splitlines()
+            if not line.lstrip().startswith("#")
+        )
         self.assertIn(
-            "${GUNICORN_BIND_HOST:-127.0.0.1}", text,
+            "${GUNICORN_BIND_HOST:-127.0.0.1}", active,
             "the port mapping must bind loopback unless overridden",
         )
         self.assertNotIn(
-            '"${GUNICORN_PORT:-8000}:${GUNICORN_PORT:-8000}"', text,
+            '"${GUNICORN_PORT:-8000}:${GUNICORN_PORT:-8000}"', active,
             "a bare port mapping publishes on 0.0.0.0",
         )
 
@@ -388,14 +396,20 @@ class GunicornExposureCheckTests(TestCase):
 
 
 class CeleryBrokerUrlTests(SimpleTestCase):
-    """The broker must not silently fall back to an unauthenticated env value."""
+    """The broker must not silently fall back to an unauthenticated env value.
+
+    The whole class exists because of a bug that only appears in a container.
+    """
 
     def test_celery_uses_the_django_settings_url(self):
         """
-        Regression: Celery also honours a legacy CELERY_BROKER_URL environment
-        variable, which in compose is set without a password. Left alone, the
-        worker connected with no password and crash-looped once Redis required
-        one. hotspot/celery.py now assigns from settings explicitly.
+        Baseline: the app and the settings agree.
+
+        Note this test passes whether or not the bug is present, because the test
+        runner does not have CELERY_BROKER_URL in its environment -- .env only
+        reaches a process through compose's env_file. The real coverage is
+        test_broker_url_keeps_its_password_when_the_env_var_is_present below,
+        which reproduces the container's environment.
         """
         from hotspot.celery import app
         from django.conf import settings as django_settings
@@ -414,4 +428,153 @@ class CeleryBrokerUrlTests(SimpleTestCase):
         self.assertNotIn(
             "CELERY_BROKER_URL:", text,
             "settings derives the broker from REDIS_URL and injects the password",
+        )
+
+    def test_the_env_var_alone_cannot_strip_the_password(self):
+        """
+        Regression, and the version of it that actually shipped.
+
+        hotspot/celery.py used to `app.conf.broker_url = settings.CELERY_BROKER_URL`
+        and rely on the assignment winning. It does not. Celery resolves its
+        legacy uppercase environment variables lazily, with a higher precedence
+        than the Django settings source, so the passwordless value in .env
+        overwrote the credentialed one on the next access -- before and after
+        forcing the pending config to materialise. Verified against Celery 5.6.3
+        in a live container.
+
+        Because .env is loaded through compose's env_file, CELERY_BROKER_URL is
+        present in the worker's environment in every real install. The worker
+        then could not reach Redis ("HELLO must be called with the client already
+        authenticated"), retried forever, went unhealthy, and took every scheduled
+        job with it: voucher expiry, M-Pesa reconciliation, RADIUS sync, the
+        retention sweep. The site kept serving, because the cache URL *is* read
+        from Django settings, which is exactly why nothing else noticed.
+
+        So the assertion has to be made in a process shaped like the container's.
+        """
+        import os
+        import subprocess
+        import sys
+        from pathlib import Path
+
+        repo = Path(__file__).resolve().parents[2]
+        password = "unit-test-redis-password"
+        passwordless = "redis://redis:6379/1"
+
+        program = (
+            "from hotspot.celery import app\n"
+            "url = app.conf.broker_url\n"
+            "print('HAS_CREDENTIALS' if '@' in url else 'NO_CREDENTIALS')\n"
+            "print('LEGACY_STILL_SET' if 'CELERY_BROKER_URL' in __import__('os').environ"
+            " else 'LEGACY_POPPED')\n"
+        )
+        environment = dict(os.environ)
+        environment["DJANGO_SETTINGS_MODULE"] = "hotspot.settings"
+        environment["REDIS_PASSWORD"] = password
+        # Exactly as .env and provision_tenant.sh write it: no password, because
+        # hotspot/settings.py is what injects REDIS_PASSWORD.
+        environment["CELERY_BROKER_URL"] = passwordless
+        environment["DJANGO_DEBUG"] = "False"
+
+        result = subprocess.run(
+            [sys.executable, "-c", program],
+            cwd=repo,
+            env=environment,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        self.assertEqual(
+            result.returncode, 0,
+            f"importing hotspot.celery failed:\n{result.stderr[-2000:]}",
+        )
+        self.assertIn(
+            "HAS_CREDENTIALS", result.stdout,
+            "the broker URL lost its password when CELERY_BROKER_URL was in the "
+            f"environment, which is every real install.\nstdout={result.stdout}",
+        )
+        self.assertIn(
+            "LEGACY_POPPED", result.stdout,
+            "the legacy env var is still in the environment, so Celery can "
+            "prefer it over Django settings again",
+        )
+
+    def test_celery_module_removes_the_legacy_variables(self):
+        """The fix is a pop, so assert the pop exists and is documented."""
+        from hotspot import celery as celery_module
+
+        self.assertTrue(
+            hasattr(celery_module, "LEGACY_ENV_VARS"),
+            "hotspot/celery.py should name the legacy variables it removes",
+        )
+        self.assertIn("CELERY_BROKER_URL", celery_module.LEGACY_ENV_VARS)
+
+
+class ComposePortMappingTests(SimpleTestCase):
+    """The published port must actually reach gunicorn.
+
+    Regression, found by running two tenants for real: the web service published
+    "${GUNICORN_PORT:-8000}:${GUNICORN_PORT:-8000}", but entrypoint.sh binds
+    GUNICORN_BIND, defaulting to 0.0.0.0:8000, and never reads GUNICORN_PORT. The
+    two only agree while GUNICORN_PORT happens to be 8000.
+
+    Every cloud tenant gets its own GUNICORN_PORT, so every one of them mapped
+    18000->18000 while the app served on 8000: unreachable, and the container's
+    own healthcheck -- which probes localhost:8000 -- still reported healthy. The
+    single most tenant-visible failure possible, invisible to every check that
+    existed at the time.
+    """
+
+    @staticmethod
+    def _compose():
+        from pathlib import Path
+
+        return Path(__file__).resolve().parents[2] / "docker-compose.yml"
+
+    def test_the_container_target_is_the_port_gunicorn_actually_binds(self):
+        import re
+
+        text = self._compose().read_text(encoding="utf-8")
+        # The web service's ports entry, ignoring comments.
+        code = "\n".join(
+            line for line in text.splitlines()
+            if not line.lstrip().startswith("#")
+        )
+        mappings = re.findall(
+            r'"\$\{GUNICORN_BIND_HOST:-127\.0\.0\.1\}:\$\{GUNICORN_PORT:-\d+\}:([^"]+)"',
+            code,
+        )
+        self.assertTrue(
+            mappings,
+            "could not find the web port mapping; the compose file changed shape",
+        )
+        for target in mappings:
+            self.assertEqual(
+                target, "8000",
+                "the container-side port must match the port gunicorn binds, "
+                "which entrypoint.sh fixes at 8000 unless GUNICORN_BIND says "
+                "otherwise. Only the host port should vary per tenant.",
+            )
+
+    def test_entrypoint_reads_the_bind_variable_not_the_port(self):
+        """
+        If someone later makes entrypoint.sh honour GUNICORN_PORT, this test
+        fails and points at the pair that has to change together.
+        """
+        from pathlib import Path
+
+        entrypoint = Path(__file__).resolve().parents[2] / "entrypoint.sh"
+        text = entrypoint.read_text(encoding="utf-8")
+        self.assertIn("GUNICORN_BIND", text)
+        self.assertRegex(
+            text, r'--bind "\$\{GUNICORN_BIND:-0\.0\.0\.0:8000\}"',
+            "entrypoint.sh should bind 8000 by default, which is the port the "
+            "compose mapping targets",
+        )
+
+    def test_the_healthcheck_probes_the_port_that_is_actually_served(self):
+        text = self._compose().read_text(encoding="utf-8")
+        self.assertIn(
+            "http://localhost:8000/readyz", text,
+            "the healthcheck must probe 8000, the port gunicorn binds",
         )

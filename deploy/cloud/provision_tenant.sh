@@ -524,7 +524,7 @@ path, slug = sys.argv[1], sys.argv[2]
 with open(path) as fh:
     data = json.load(fh)
 data["tenants"][slug]["state"] = "running"
-data["tenants"][slug]["updated"] = __import__("datetime").datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ")
+data["tenants"][slug]["updated"] = __import__("datetime").datetime.now(__import__("datetime").timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 print(json.dumps(data["tenants"][slug]))
 PY
 )"

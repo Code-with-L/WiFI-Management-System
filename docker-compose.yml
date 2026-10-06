@@ -90,7 +90,22 @@ services:
       # inside the container, because Docker publishes a port by forwarding to
       # the container's interface -- a gunicorn on 127.0.0.1 in there is
       # unreachable and the site 502s. The exposure control is this line.
-      - "${GUNICORN_BIND_HOST:-127.0.0.1}:${GUNICORN_PORT:-8000}:${GUNICORN_PORT:-8000}"
+      #
+      # HOST:CONTAINER, and they are deliberately not the same expression.
+      # entrypoint.sh binds `GUNICORN_BIND`, defaulting to 0.0.0.0:8000, and it
+      # does not read GUNICORN_PORT at all. So the container always serves on
+      # 8000, while GUNICORN_PORT chooses which host port reaches it.
+      #
+      # This used to be "${GUNICORN_PORT:-8000}:${GUNICORN_PORT:-8000}", which
+      # only works while GUNICORN_PORT happens to equal 8000. The cloud
+      # provisioner gives every tenant its own GUNICORN_PORT, so every tenant
+      # mapped 18000->18000 while the app listened on 8000: no tenant could be
+      # reached, and the container's own healthcheck (which probes 8000) still
+      # reported healthy. Found by running two tenants for real.
+      #
+      # Only the host port needs to be unique per tenant, because that is what
+      # nginx proxies to. The container port is an internal detail.
+      - "${GUNICORN_BIND_HOST:-127.0.0.1}:${GUNICORN_PORT:-8000}:8000"
     volumes:
       # Live-reload the code without rebuilding the image.
       - .:/app

@@ -230,7 +230,7 @@ with open(path) as fh:
     data = json.load(fh)
 tenant = data["tenants"][slug]
 tenant["state"] = "offboarded"
-tenant["offboarded"] = datetime.datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ")
+tenant["offboarded"] = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 tenant["archive_path"] = archive
 tenant["final_backup"] = note
 tenant["final_backup_verified"] = ok == "1"

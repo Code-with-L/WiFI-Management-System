@@ -98,18 +98,24 @@ cleanup() { rm -rf "$WORK"; }
 trap cleanup EXIT
 
 # --- Locate the install ------------------------------------------------------
+MEDIA_PATH=""
 if [ "$SELF_HOST" -eq 1 ]; then
     [ -f "$REPO_DIR/.env" ] || die "no .env in $REPO_DIR; run scripts/setup.py first"
     PROJECT="$(sed -n 's/^COMPOSE_PROJECT_NAME=//p' "$REPO_DIR/.env" | head -1)"
     PROJECT="${PROJECT:-hotspot}"
     OVERRIDE=""
     DB_PW="$(sed -n 's/^POSTGRES_PASSWORD=//p' "$REPO_DIR/.env" | head -1)"
+    MEDIA_PATH="$REPO_DIR/media"
     LABEL="self-host-$(hostname)"
 else
     TDIR="$(tenant_dir "$TENANT")"
     PROJECT="$(registry_get "$TENANT" compose_project)"
     OVERRIDE="$TDIR/docker-compose.override.yml"
     DB_PW="$(tenant_env_value "$TENANT" POSTGRES_PASSWORD)"
+    # The registry records where this tenant's uploads live. Recorded rather than
+    # derived, because the cloud layout bind-mounts <tenant dir>/media and there
+    # is no volume to discover.
+    MEDIA_PATH="$(registry_get "$TENANT" media_dir)"
     LABEL="$TENANT"
 fi
 
@@ -156,19 +162,49 @@ UNION ALL SELECT 'packages_package', count(*) FROM packages_package
 ok "row counts written to bundle/row-counts.txt"
 
 # --- 2. Media ---------------------------------------------------------------
+# Best effort, and it has to be *genuinely* best effort: a missing logo must never
+# stop an export of the ledger. Two traps this has to avoid.
+#
+#   * `docker volume ls | grep ...` exits 1 when nothing matches. Under
+#     `set -euo pipefail` that non-zero status becomes the status of the
+#     assignment holding the command substitution, so the script dies. A tenant
+#     that has never uploaded a logo has no media volume, so the very common case
+#     was the one that aborted. Hence the `|| true`.
+#
+#   * Media is a bind mount to <tenant dir>/media in the cloud layout, not a named
+#     volume, so the registry's media_dir is checked first and the volume lookup
+#     is only a fallback for older installs.
 info "Copying uploaded media (business logos)"
 MEDIA_FOUND=0
 MEDIA_DIR="$WORK/media"
 mkdir -p "$MEDIA_DIR"
-# Best effort by design: a missing logo must not fail an export of the ledger.
-VOLUME_NAME="$($SUDO docker volume ls --format '{{.Name}}' 2>/dev/null \
-    | grep -E "^${PROJECT}.*media" | head -1)"
-if [ -n "$VOLUME_NAME" ]; then
-    if $SUDO docker run --rm -v "$VOLUME_NAME:/from:ro" -v "$MEDIA_DIR:/to" \
-        alpine:latest sh -c 'cp -a /from/. /to/ 2>/dev/null || true'; then
-        MEDIA_FOUND=1
+
+MEDIA_SOURCE=""
+if [ -n "$MEDIA_PATH" ] && [ -d "$MEDIA_PATH" ]; then
+    MEDIA_SOURCE="$MEDIA_PATH"
+elif [ "$SELF_HOST" -eq 1 ] && [ -d "$REPO_DIR/media" ]; then
+    MEDIA_SOURCE="$REPO_DIR/media"
+else
+    VOLUME_NAME="$($SUDO docker volume ls --format '{{.Name}}' 2>/dev/null \
+        | { grep -E "^${PROJECT}.*media" || true; } | head -1)"
+    if [ -n "$VOLUME_NAME" ]; then
+        if $SUDO docker run --rm -v "$VOLUME_NAME:/from:ro" -v "$MEDIA_DIR:/to" \
+            alpine:latest sh -c 'cp -a /from/. /to/ 2>/dev/null || true'; then
+            MEDIA_FOUND=1
+        fi
     fi
 fi
+
+if [ -n "$MEDIA_SOURCE" ]; then
+    # A plain file copy, so the host does not need Docker for this branch and an
+    # unreadable directory is a warning rather than a failure.
+    if cp -a "$MEDIA_SOURCE/." "$MEDIA_DIR/" 2>/dev/null; then
+        MEDIA_FOUND=1
+    else
+        warn "could not read the media directory at $MEDIA_SOURCE"
+    fi
+fi
+
 if [ "$MEDIA_FOUND" -eq 1 ] && [ -n "$(ls -A "$MEDIA_DIR" 2>/dev/null)" ]; then
     ok "media copied ($(find "$MEDIA_DIR" -type f | wc -l | tr -d ' ') file(s))"
 else
@@ -226,7 +262,7 @@ for key, value in config.items():
 summary = {
     "label": label,
     "compose_project": project,
-    "exported_at": datetime.datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ"),
+    "exported_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     "config": config,
 }
 with open(os.path.join(stage, "config-summary.json"), "w", encoding="utf-8") as fh:
@@ -304,7 +340,22 @@ fi
 
 info "Encrypting"
 if [ -n "${BACKUP_AGE_IDENTITY_FILE:-}" ]; then
-    age -r "$BACKUP_AGE_IDENTITY_FILE" -o "$OUT" "$ARCHIVE"
+    # -i, and this took three attempts to get right, so the other two are named.
+    #
+    #   -r  wants a literal age1... public key and rejects a path outright:
+    #       "unknown recipient type"
+    #   -R  wants a *recipients file* of age1... lines, and refuses an identity
+    #       file explicitly: "apparent identity found in recipients file"
+    #   -i  is the flag that means "these identities" for both directions, so it
+    #       encrypts to the identity's own public key and decrypts from it.
+    #
+    #   -e  is required alongside -i: -i otherwise means "decryption identity",
+    #       and age refuses the combination as ambiguous.
+    #
+    # Encrypting via the identity is also what makes the verification step below
+    # possible: with only a public recipient configured, nothing on this host can
+    # read the bundle back, and an export nobody has read is a hypothesis.
+    age -e -i "$BACKUP_AGE_IDENTITY_FILE" -o "$OUT" "$ARCHIVE"
 else
     age -r "$BACKUP_AGE_RECIPIENT" -o "$OUT" "$ARCHIVE"
 fi

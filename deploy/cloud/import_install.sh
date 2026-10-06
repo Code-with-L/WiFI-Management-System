@@ -264,21 +264,14 @@ ok "wrote $ENV_PATH (mode 600, all secrets new)"
 # ---------------------------------------------------------------------------
 # 3. Start an empty stack and restore into it
 # ---------------------------------------------------------------------------
-load_env() {
-    local key value
-    IMPORT_ENV=()
-    while IFS= read -r line; do
-        case "$line" in ''|\#*) continue ;; esac
-        key="${line%%=*}"
-        value="${line#*=}"
-        IMPORT_ENV+=("$key=$value")
-    done < "$ENV_PATH"
-    IMPORT_ENV+=("COMPOSE_PROJECT_NAME=$PROJECT")
-}
-
+# The generated .env is handed to compose with --env-file rather than as
+# `env KEY=value ...`. The env form works, but it puts every secret this install
+# has just generated into the process table, readable with `ps` by any user on the
+# host while the containers start.
 dcomp() {
-    $SUDO env "${IMPORT_ENV[@]}" docker compose \
+    $SUDO docker compose \
         --project-name "$PROJECT" --project-directory "$REPO_DIR" \
+        --env-file "$ENV_PATH" \
         -f "$REPO_DIR/docker-compose.yml" "$@"
 }
 
@@ -296,12 +289,8 @@ if [ "$ASSUME_YES" -ne 1 ]; then
     [ "$CONFIRM" = "$PROJECT" ] || die "did not match; nothing was changed"
 fi
 
-load_env
-
 info "Building and starting the empty stack"
-$SUDO env "${IMPORT_ENV[@]}" docker compose \
-    --project-name "$PROJECT" --project-directory "$REPO_DIR" \
-    -f "$REPO_DIR/docker-compose.yml" build >/dev/null
+dcomp build >/dev/null
 dcomp up -d db redis >/dev/null
 
 info "Waiting for the database"
@@ -335,24 +324,39 @@ ok "database restored with no errors"
 
 # The grants do not survive --clean.
 info "Re-applying the FreeRADIUS grants"
-dcomp exec -T db psql -U hotspot -d hotspot \
+dcomp exec -T db psql -q -U hotspot -d hotspot \
     -v "fr_pw=$RADIUS_DB_PASSWORD" \
-    -f /app/deploy/postgres/radius_role.sql >/dev/null
+    -v "db=hotspot" \
+    -f - < "$REPO_DIR/deploy/postgres/radius_role.sql" >/dev/null
 
 # ---------------------------------------------------------------------------
 # 4. Media
 # ---------------------------------------------------------------------------
 if [ -n "$(ls -A "$STAGE/media" 2>/dev/null)" ]; then
     info "Copying media back"
-    MEDIA_VOLUME="$($SUDO docker volume ls --format '{{.Name}}' 2>/dev/null \
-        | grep -E "^${PROJECT}.*media" | head -1)"
-    if [ -n "$MEDIA_VOLUME" ]; then
-        $SUDO docker run --rm -v "$STAGE/media:/from:ro" -v "$MEDIA_VOLUME:/to" \
-            alpine:latest sh -c 'cp -a /from/. /to/ 2>/dev/null || true'
-        ok "media restored"
+    # This import builds a self-host shaped install at $REPO_DIR, where media is
+    # the project's own media/ directory -- a path bind-mounted into the
+    # container. So that is where the files go.
+    #
+    # The volume lookup is only a fallback for an install that puts media in a
+    # named volume. It has to tolerate finding nothing: `docker volume ls |
+    # grep ...` exits 1 on no match, and under `set -euo pipefail` that would
+    # abort the import of a perfectly good database because a logo was in the
+    # bundle.
+    $SUDO mkdir -p "$REPO_DIR/media"
+    if $SUDO cp -a "$STAGE/media/." "$REPO_DIR/media/" 2>/dev/null; then
+        ok "media restored to $REPO_DIR/media"
     else
-        warn "no media volume found for project $PROJECT; skipping media"
-        warn "  copy $STAGE/media into the volume by hand"
+        MEDIA_VOLUME="$($SUDO docker volume ls --format '{{.Name}}' 2>/dev/null \
+            | { grep -E "^${PROJECT}.*media" || true; } | head -1)"
+        if [ -n "$MEDIA_VOLUME" ]; then
+            $SUDO docker run --rm -v "$STAGE/media:/from:ro" -v "$MEDIA_VOLUME:/to" \
+                alpine:latest sh -c 'cp -a /from/. /to/ 2>/dev/null || true'
+            ok "media restored into $MEDIA_VOLUME"
+        else
+            warn "could not restore the media automatically."
+            warn "  copy it by hand:  sudo cp -a <extracted>/media/. $REPO_DIR/media/"
+        fi
     fi
 else
     dim "  no media in the bundle"
@@ -418,12 +422,7 @@ fi
 # 6. Finish
 # ---------------------------------------------------------------------------
 info "Starting the remaining services"
-dcompose_up() {
-    $SUDO env "${IMPORT_ENV[@]}" docker compose \
-        --project-name "$PROJECT" --project-directory "$REPO_DIR" \
-        -f "$REPO_DIR/docker-compose.yml" "$@"
-}
-dcompose_up up -d >/dev/null
+dcomp up -d >/dev/null
 
 ok "import complete"
 
