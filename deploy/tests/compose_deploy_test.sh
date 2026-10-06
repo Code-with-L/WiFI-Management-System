@@ -21,9 +21,10 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 OVERRIDE="$REPO_ROOT/deploy/docker-compose.override.example.yml"
 RADIUS_OVERRIDE="$REPO_ROOT/deploy/docker-compose.radius-override.example.yml"
 BASE="$REPO_ROOT/docker-compose.yml"
+# Used to build the staging directory below; the compose calls use STAGE_* copies.
+# shellcheck disable=SC2034
 RADIUS="$REPO_ROOT/deploy/docker-compose.radius.yml"
 
-cd "$REPO_ROOT"
 
 command -v docker >/dev/null 2>&1 || { echo "SKIP: docker not available"; exit 0; }
 docker compose version >/dev/null 2>&1 || { echo "SKIP: compose plugin not available"; exit 0; }
@@ -31,9 +32,36 @@ docker compose version >/dev/null 2>&1 || { echo "SKIP: compose plugin not avail
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
-# A minimal environment so compose resolves the overrides without the operator's
-# real .env, and without any secret reaching this file.
-cat > "$WORK/.env" <<'ENV'
+pass=0
+fail=0
+ok_it()  { pass=$((pass + 1)); echo "ok    $1"; }
+bad_it() { fail=$((fail + 1)); echo "FAIL  $1"; }
+
+# Stage the compose files in a scratch directory and run there.
+#
+# The base compose file declares `env_file: .env` on web/worker/beat, and that is
+# resolved relative to the compose file, not from --env-file. So running in the
+# checkout requires a real .env to exist. It did on the machine this was written
+# on, and a fresh CI runner has none, because .env is gitignored -- so the test
+# passed locally and failed in CI for a reason that had nothing to do with the
+# overrides. Staging the files with a throwaway .env makes it hermetic, and stops
+# the developer's own .env from influencing the result.
+STAGE="$WORK/stage"
+mkdir -p "$STAGE"
+cp "$BASE" "$STAGE/docker-compose.yml"
+cp -a "$REPO_ROOT/deploy" "$STAGE/deploy"
+cp "$OVERRIDE" "$STAGE/docker-compose.override.example.yml"
+cp "$RADIUS_OVERRIDE" "$STAGE/docker-compose.radius-override.example.yml"
+
+STAGE_BASE="$STAGE/docker-compose.yml"
+STAGE_RADIUS="$STAGE/deploy/docker-compose.radius.yml"
+STAGE_RADIUS_OVERRIDE="$STAGE/docker-compose.radius-override.example.yml"
+STAGE_OVERRIDE="$STAGE/docker-compose.override.example.yml"
+
+# The throwaway environment. In the STAGE directory, so the base file's
+# `env_file: .env` resolves to it, and passed with --env-file for interpolation.
+# No real value and no secret: these exist to be parsed.
+cat > "$STAGE/.env" <<'ENV'
 POSTGRES_DB=hotspot
 POSTGRES_USER=hotspot
 POSTGRES_PASSWORD=not-a-real-password-used-only-for-parsing
@@ -47,16 +75,13 @@ RADIUS_CLIENT_NET=10.66.0.2/32
 RADIUS_WG_BIND_IP=10.66.0.1
 ENV
 
-pass=0
-fail=0
-ok_it()  { pass=$((pass + 1)); echo "ok    $1"; }
-bad_it() { fail=$((fail + 1)); echo "FAIL  $1"; }
+cd "$STAGE"
 
-FILES=(-f "$BASE" -f "$RADIUS" -f "$RADIUS_OVERRIDE" -f "$OVERRIDE")
+FILES=(-f "$STAGE_BASE" -f "$STAGE_RADIUS" -f "$STAGE_RADIUS_OVERRIDE" -f "$STAGE_OVERRIDE")
 CONFIG="$WORK/merged.json"
 
 if ! docker compose "${FILES[@]}" --project-name verifydeploy \
-        --env-file "$WORK/.env" config --format json > "$CONFIG" 2>"$WORK/err"; then
+        --env-file "$STAGE/.env" config --format json > "$CONFIG" 2>"$WORK/err"; then
     echo "FAIL  docker compose config rejected the overrides:"
     sed 's/^/        /' "$WORK/err"
     exit 1
@@ -187,8 +212,8 @@ rc=$?
 # The main override must work for a site with no router at all. Naming a
 # `freeradius` service there makes the project invalid for anyone not running
 # one, which is a real failure: it was, until the two files were split.
-if docker compose -f "$BASE" -f "$OVERRIDE" --project-name verifydeploy2 \
-        --env-file "$WORK/.env" config >/dev/null 2>"$WORK/err2"; then
+if docker compose -f "$STAGE_BASE" -f "$STAGE_OVERRIDE" --project-name verifydeploy2 \
+        --env-file "$STAGE/.env" config >/dev/null 2>"$WORK/err2"; then
     ok_it "the main override is valid on its own, with no router"
 else
     bad_it "the main override only works with the FreeRADIUS overlay, so a site with no router cannot use it"
@@ -198,7 +223,7 @@ fi
 # --- and the RADIUS override must fail LOUDLY without RADIUS_BIND_IP ------
 # A missing address here would publish RADIUS on 0.0.0.0. That must be a
 # startup failure, not a silent fallback.
-cat > "$WORK/no-bind.env" <<'ENV'
+cat > "$STAGE/no-bind.env" <<'ENV'
 POSTGRES_DB=hotspot
 POSTGRES_USER=hotspot
 POSTGRES_PASSWORD=x
@@ -209,8 +234,8 @@ RADIUS_SHARED_SECRET=x
 RADIUS_LOCAL_TEST_SECRET=x
 RADIUS_CLIENT_NET=10.66.0.2/32
 ENV
-if docker compose -f "$BASE" -f "$RADIUS" -f "$RADIUS_OVERRIDE" -f "$OVERRIDE" \
-        --project-name verifydeploy3 --env-file "$WORK/no-bind.env" \
+if docker compose -f "$STAGE_BASE" -f "$STAGE_RADIUS" -f "$STAGE_RADIUS_OVERRIDE" -f "$STAGE_OVERRIDE" \
+        --project-name verifydeploy3 --env-file "$STAGE/no-bind.env" \
         config >/dev/null 2>"$WORK/err3"; then
     bad_it "the RADIUS override started without RADIUS_BIND_IP, which publishes RADIUS on 0.0.0.0"
 else
