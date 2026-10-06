@@ -104,19 +104,58 @@ YAMLEOF
 mkdir -p "$TENANT_ROOT_FAKE"
 cp "$WORK/tenant.env" "$TENANT_ROOT_FAKE/.env"
 
+# A stub "repository" holding the real compose file plus a .env with known
+# values. Two reasons, both learned the hard way.
+#
+# 1. The leak check needs the base compose to actually resolve a secret. The
+#    repository's own .env is gitignored, so on a CI runner it does not exist,
+#    `docker compose config` cannot resolve it, and the check that exists to prove
+#    the repository's secrets do not leak silently skipped itself.
+#
+# 2. It makes the test hermetic. Compose gives the *process environment* priority
+#    over --env-file, so anything already exported wins. The CI workflow has a
+#    global env: block setting DJANGO_ALLOWED_HOSTS=localhost,127.0.0.1, so the
+#    override's ${DJANGO_ALLOWED_HOSTS} resolved to that instead of the tenant's
+#    domain, and the test failed on a value the provisioner never controls.
+REPO_STUB="$WORK/repo"
+mkdir -p "$REPO_STUB"
+cp "$REPO_ROOT/docker-compose.yml" "$REPO_STUB/docker-compose.yml"
+cat > "$REPO_STUB/.env" <<'STUBENV'
+DJANGO_SECRET_KEY=repo-only-secret-key-aaaaaaaaaaaaaaaa
+POSTGRES_PASSWORD=repo-only-postgres-password
+REDIS_PASSWORD=repo-only-redis-password
+RADIUS_SHARED_SECRET=repo-only-radius-secret
+MPESA_CONSUMER_SECRET=repo-only-mpesa-secret
+DJANGO_ALLOWED_HOSTS=repo-only.example.com
+STUBENV
+
+# Run compose with a sanitised environment. PATH and HOME are kept because they
+# are needed to find the binary and the docker config; nothing else is inherited,
+# so an ambient DJANGO_ALLOWED_HOSTS or REDIS_PASSWORD cannot change the answer.
+compose_clean() {
+    env -i \
+        PATH="$PATH" \
+        HOME="$HOME" \
+        DOCKER_HOST="${DOCKER_HOST:-}" \
+        DOCKER_CONFIG="${DOCKER_CONFIG:-$HOME/.docker}" \
+        "$@"
+}
+
 # --- what the base file alone resolves to -----------------------------------
-# This is the leak: the base file's env_file points at the repository's .env.
 BASE_JSON="$WORK/base.json"
-(cd "$REPO_ROOT" && docker compose -f docker-compose.yml -p probe config \
-    --format json > "$BASE_JSON") 2>/dev/null || true
+compose_clean docker compose \
+    -f "$REPO_STUB/docker-compose.yml" \
+    --project-directory "$REPO_STUB" \
+    -p probe config --format json > "$BASE_JSON" 2>/dev/null || true
 
 MERGED_JSON="$WORK/merged.json"
-(cd "$REPO_ROOT" && docker compose \
-    -f docker-compose.yml \
+compose_clean docker compose \
+    -f "$REPO_STUB/docker-compose.yml" \
     -f "$WORK/override.yml" \
+    --project-directory "$REPO_STUB" \
     --project-name "hotspot-$SLUG" \
     --env-file "$WORK/tenant.env" \
-    config --format json > "$MERGED_JSON") 2>/dev/null \
+    config --format json > "$MERGED_JSON" 2>/dev/null \
     || { echo "FAIL  docker compose config failed on the tenant override"; exit 1; }
 
 echo "--- what the base compose resolves on its own ---"
@@ -176,19 +215,28 @@ for name, marker in (
         bad(f"web.{name} is {env('web').get(name, '<absent>')!r}, expected the tenant's")
 
 # --- and the repository's must not be ---------------------------------------
-# Read the base config's value and confirm it is not the one in the tenant.
+# The stub .env above means the base config resolves a known secret, so this is
+# always checked rather than skipped.
+import json as _json
+import os as _os
+
+base = {}
 try:
-    base = json.load(open(sys.argv[1].replace("merged.json", "base.json")))
-    base_secret = base["services"]["web"]["environment"].get("DJANGO_SECRET_KEY", "")
+    base = _json.load(open(_os.path.join(_os.path.dirname(sys.argv[1]), "base.json")))
 except Exception:
-    base_secret = ""
+    pass
+base_secret = base.get("services", {}).get("web", {}).get("environment", {}).get(
+    "DJANGO_SECRET_KEY", "")
 
 if base_secret and base_secret in env("web").get("DJANGO_SECRET_KEY", ""):
     bad("web.DJANGO_SECRET_KEY still carries the repository's value")
 elif base_secret:
     ok("web.DJANGO_SECRET_KEY is not the repository's")
 else:
-    ok("web.DJANGO_SECRET_KEY check skipped (no repository .env to compare against)")
+    bad(
+        "the base config did not resolve a DJANGO_SECRET_KEY, so the leak "
+        "check could not run; the stub .env is not being read"
+    )
 
 # --- the tenant's domain has to reach Django -------------------------------
 hosts = env("web").get("DJANGO_ALLOWED_HOSTS", "")
