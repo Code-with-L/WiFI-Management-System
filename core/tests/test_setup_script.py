@@ -462,27 +462,32 @@ class ConfigFileTests(unittest.TestCase):
     def test_main_gets_past_config_validation_for_the_example(self):
         """Prove main() accepts the file, not just that the JSON parses.
 
-        The suite runs inside a container with no docker CLI, so main() cannot
-        complete here. That is fine: the config validation happens *before* the
-        docker check, so getting as far as the docker complaint proves the
-        config was accepted. Asserting on the specific failure keeps the test
-        honest about what it does and does not cover.
+        The point of this test is narrow: the example must survive the config
+        merge. Where it stops afterwards depends on the machine, and the first
+        version of this test assumed one particular machine and failed on the
+        other.
+
+        Inside the app container there is no docker CLI, so main() stops at the
+        docker check. On a CI runner docker is installed, so with the same
+        --dry-run it runs to completion and returns 0. Both are correct outcomes
+        and neither says anything about the config; only a complaint about the
+        keys does.
         """
         example = REPO / "scripts" / "business.example.json"
         message = self.run_main(["--dry-run", "--yes", "--config", str(example)])
-        self.assertNotIn("not options", message,
-                         "main() rejected the example's keys")
-        self.assertNotIn("unknown key", message)
-        # Either docker is missing here (usual in CI) or we got further than
-        # validation; both are fine. What must not happen is a config complaint.
-        self.assertTrue(
-            "docker" in message.lower() or "compose" in message.lower(),
-            f"unexpected failure after config validation: {message}",
+        self.assertNotIn(
+            "not options", message,
+            "main() rejected the example's keys:\n" + message,
         )
+        self.assertNotIn("unknown key", message)
+        self.assertNotIn("needs these flags", message)
 
     @staticmethod
     def run_main(argv):
         """main()'s error message, with its banner output kept out of the log.
+
+        Returns "" when main() completed rather than raising, because that is a
+        legitimate outcome and the caller has to distinguish it from a rejection.
 
         Calling main() prints a multi-line banner, which lands in the middle of
         the test report and makes a passing run look like it failed.

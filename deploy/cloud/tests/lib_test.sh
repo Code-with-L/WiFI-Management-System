@@ -22,12 +22,40 @@ set -uo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 
 WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"' EXIT
+# The cleanup must not decide the exit status. `rm` failing inside an EXIT trap
+# replaces whatever the script was about to return, so a permissions hiccup
+# during teardown turned "84 assertions passed" into exit 1 on the CI runner --
+# a failure that had nothing to do with the code under test.
+trap 'rm -rf "$WORK" 2>/dev/null || true' EXIT
 
 export TENANT_ROOT="$WORK/tenants"
 export REGISTRY="$WORK/tenants.json"
 export WG_BASE_OCTET_2=66
 export WG_BASE_OCTET_3=0
+
+# LOG_ROOT and BACKUP_ROOT have to be redirected too, not just TENANT_ROOT.
+# registry_init creates all three, and LOG_ROOT defaults to
+# /var/log/hotspot-tenants -- a real system path. A test that writes there
+# pollutes the machine it runs on, and cannot write there at all as a non-root
+# user, which is exactly how CI runs.
+export LOG_ROOT="$WORK/log"
+export BACKUP_ROOT="$WORK/backups"
+
+# maybe_sudo() puts `sudo` in front of every mkdir when the script is not root.
+# On a CI runner that makes the temp directories root-owned, and then this
+# script's own `rm -rf` cannot remove them -- "Permission denied" -- which is how
+# 84 passing assertions once exited 1 and the job went red for a reason that had
+# nothing to do with the code.
+#
+# A shim named `sudo` that simply runs its arguments keeps the test
+# unprivileged end to end, in a directory it owns, on any machine.
+mkdir -p "$WORK/bin"
+cat > "$WORK/bin/sudo" <<'SHIM'
+#!/bin/sh
+exec "$@"
+SHIM
+chmod +x "$WORK/bin/sudo"
+export PATH="$WORK/bin:$PATH"
 
 # shellcheck source=../lib.sh
 . "$REPO_ROOT/deploy/cloud/lib.sh"
