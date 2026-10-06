@@ -1,0 +1,58 @@
+# FreeRADIUS port binding for a single-site install with a router.
+#
+# Copy to the project root and edit:
+#
+#     cp deploy/docker-compose.radius-override.example.yml \
+#        docker-compose.radius-override.yml
+#
+# Then merge THREE files, not two:
+#
+#     docker compose -f docker-compose.yml \
+#                    -f deploy/docker-compose.radius.yml \
+#                    -f deploy/docker-compose.radius-override.yml \
+#                    -f docker-compose.override.yml up -d
+#
+# deploy/docker-compose.radius.yml adds the radiusd service. This file decides
+# where its ports are published. It is separate from the main override on
+# purpose: naming a `freeradius` service in the main override makes the project
+# invalid for anyone who is not running a router.
+#
+# ---------------------------------------------------------------------------
+# WHY THIS FILE HAS TO EXIST
+# ---------------------------------------------------------------------------
+# RADIUS has no TLS. Its only protection is a shared secret, which travels in
+# cleartext inside every packet. Anything that can reach UDP 1812 can attempt
+# authentication, and a captured secret lets an attacker authenticate as the
+# router itself and sell bandwidth for free.
+#
+# deploy/docker-compose.radius.yml already binds to RADIUS_WG_BIND_IP, which is
+# right on PATH B because that is the WireGuard address. On PATH A, where the
+# router is on the same LAN and there is no tunnel, there is no WireGuard
+# address to bind to -- and the mistake to avoid is falling back to 0.0.0.0,
+# which publishes the port to the internet.
+#
+# Set RADIUS_BIND_IP in .env:
+#     PATH A   the server's LAN address, e.g. 192.168.1.10
+#     PATH B   the wg0 address, e.g. 10.66.0.1
+#
+# `${RADIUS_BIND_IP:?...}` makes compose REFUSE to start if it is unset, rather
+# than publishing on every interface. A missing value here is a security
+# failure, so it is a startup failure.
+#
+# That address must also be the one FreeRADIUS binds inside the container, which
+# is what RADIUS_WG_BIND_IP configures (deploy/freeradius/default). On PATH B the
+# two are the same address. On PATH A set RADIUS_WG_BIND_IP to the same LAN
+# address as RADIUS_BIND_IP.
+
+services:
+  freeradius:
+    ports: !override
+      - "${RADIUS_BIND_IP:?set RADIUS_BIND_IP in .env - the server LAN address on PATH A, or the wg0 address on PATH B}:1812:1812/udp"
+      - "${RADIUS_BIND_IP:?set RADIUS_BIND_IP in .env - the server LAN address on PATH A, or the wg0 address on PATH B}:1813:1813/udp"
+
+    environment:
+      # Keep these in step with RADIUS_BIND_IP. The router's address is what
+      # clients.conf matches, and the address FreeRADIUS listens on is what the
+      # container's bind comes from.
+      RADIUS_WG_BIND_IP: "${RADIUS_BIND_IP:?set RADIUS_BIND_IP in .env}"
+      RADIUS_CLIENT_NET: "${RADIUS_CLIENT_NET:?set RADIUS_CLIENT_NET in .env - the router's address inside the tunnel, e.g. 10.66.0.2/32}"

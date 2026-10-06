@@ -11,11 +11,12 @@ python manage.py collectstatic --noinput
 echo "==> Starting gunicorn on ${GUNICORN_BIND:-0.0.0.0:8000}"
 # The access log deliberately omits the path and query string.
 #
-# The M-Pesa callback authenticates Safaricom's notification with a secret token
-# in the URL path, and the payment status endpoint takes its token as ?token=.
-# Gunicorn's default format records the whole request line, so every callback
-# Safaricom ever delivered wrote the live secret to stdout and from there into
-# any log shipper. Anyone able to read the logs could then forge a settlement.
+# The payment callback authenticates Safaricom's notification with a secret token
+# in the URL path (/api/pay/cb/<token>/), and the payment status endpoint takes
+# its token as ?token=. Gunicorn's default format records the whole request line,
+# so every callback Safaricom ever delivered wrote the live secret to stdout and
+# from there into any log shipper. Anyone able to read the logs could then forge
+# a settlement.
 #
 # The path is not lost: core.middleware.RedactedRequestLogMiddleware logs it with
 # those secrets replaced, so the access log keeps its diagnostic value without

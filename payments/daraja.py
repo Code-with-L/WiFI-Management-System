@@ -32,6 +32,21 @@ NAIROBI_TZ = ZoneInfo("Africa/Nairobi")
 # secret is an open door, so fail loudly instead.
 PLACEHOLDER_CALLBACK_SECRET = "change-me-to-a-long-random-token"
 
+# The public callback path. Deliberately says nothing about the payment rail:
+# no "mpesa", no "safaricom", no "daraja", no "stk".
+#
+# The endpoint is unauthenticated apart from the secret in the path, so its URL is
+# handed to Daraja, pasted into the merchant portal, read over the phone by
+# support staff and quoted in tickets. Naming the provider buys an attacker
+# nothing they could not learn from the Daraja docs, and it does advertise a
+# Kenyan mobile-money integration to anyone who scans the site. The provider
+# names live where they belong: in the code, the config and this module.
+#
+# One definition, imported by the URL conf, the redaction middleware and the
+# docs, so the path cannot drift between the three. Keep the trailing slash off:
+# it is joined with the secret, which is then followed by the closing slash.
+CALLBACK_PATH_PREFIX = "/api/pay/cb/"
+
 
 class DarajaError(Exception):
     """Base exception for all Daraja client errors."""
@@ -288,4 +303,4 @@ def callback_url(secret):
             ".env.example. Generate one with: "
             'python -c "import secrets; print(secrets.token_urlsafe(32))"'
         )
-    return f"{base}/api/mpesa/callback/{secret}/"
+    return f"{base}{CALLBACK_PATH_PREFIX}{secret}/"

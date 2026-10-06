@@ -39,7 +39,7 @@ server {
 
     client_max_body_size 5m;
 
-    # The M-Pesa callback.
+    # The payment callback.
     #
     # Its URL carries the callback secret, which is the only thing
     # distinguishing Safaricom's notification from a forgery, so it is excluded
@@ -49,7 +49,12 @@ server {
     # Matched by prefix rather than by the literal secret, because nginx has no
     # way to know the secret without it being written into this file -- which
     # would defeat the point.
-    location /api/mpesa/ {
+    #
+    # The path is /api/pay/cb/, defined once in payments/daraja.py as
+    # CALLBACK_PATH_PREFIX. Keep this in step with it: if the two drift, the
+    # secret-bearing requests get access-logged with the secret in them, and the
+    # only symptom is a secret in the log file.
+    location /api/pay/cb/ {
         access_log off;
         proxy_pass http://127.0.0.1:@@PORT@@;
         include /etc/nginx/snippets/hotspot-proxy-headers.conf;

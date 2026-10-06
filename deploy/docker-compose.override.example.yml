@@ -1,0 +1,96 @@
+# Production network overrides for a single-site install.
+#
+# Copy to the project root and edit:
+#
+#     cp deploy/docker-compose.override.example.yml docker-compose.override.yml
+#
+# Then start the stack with BOTH files, and the FreeRADIUS overlay if you are
+# running a router:
+#
+#     docker compose -f docker-compose.yml \
+#                    -f deploy/docker-compose.radius.yml \
+#                    -f docker-compose.override.yml up -d
+#
+# Compose auto-loads docker-compose.override.yml, so the two commands are
+# equivalent -- but they are spelled out here because the RADIUS overlay is not
+# auto-loaded and forgetting it is how a shop ends up with no radiusd at all.
+#
+# ---------------------------------------------------------------------------
+# WHAT THIS FILE IS FOR
+# ---------------------------------------------------------------------------
+# Four things, each of which has a specific failure it prevents.
+#
+# 1. A PINNED SUBNET. Docker picks a bridge subnet at random from 172.16-172.31
+#    and it can differ between reboots, between machines, and between two
+#    installs on one host. DJANGO_TRUSTED_PROXY_IPS has to name the proxy's
+#    address, and a value that changes underneath a running site means either
+#    rate limits collapsing into one shop-wide bucket or X-Forwarded-For becoming
+#    trusted from nobody. Pinning it makes the address knowable in advance:
+#    the gateway, 172.29.0.1, is what nginx appears as.
+#
+# 2. RADIUS ON ONE ADDRESS, never 0.0.0.0. RADIUS has no TLS and only a shared
+#    secret, so anything that can reach the port can attempt authentication.
+#    Publishing it on all interfaces hands that to the internet.
+#    Set RADIUS_BIND_IP in .env:
+#      PATH A (router on the same LAN)  the server's LAN address
+#      PATH B (WireGuard)               the wg0 address, e.g. 10.66.0.1
+#
+# 3. POSTGRES AND REDIS UNPUBLISHED. They publish nothing by default; this states
+#    it explicitly so a later edit that adds a ports: line to the base file is
+#    visibly contradicted here rather than quietly exposing a database.
+#
+# 4. GUNICORN ON LOOPBACK. So nginx is the only thing that can reach the
+#    application. Both sides are fixed: the host binding stops other hosts
+#    connecting, and the container port stays 8000, which is what
+#    entrypoint.sh binds.
+#
+# ---------------------------------------------------------------------------
+# VERIFY IT BEFORE YOU TRUST IT
+# ---------------------------------------------------------------------------
+#     docker compose -f docker-compose.yml \
+#                    -f deploy/docker-compose.radius.yml \
+#                    -f docker-compose.override.yml config
+#
+# You want to see the subnet and gateway, exactly two published port entries on
+# gunicorn's host side as 127.0.0.1, RADIUS on RADIUS_BIND_IP only, and NO 5432
+# and NO 6379 anywhere.
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.29.0.0/24
+          gateway: 172.29.0.1
+
+services:
+  # --- 4. gunicorn: loopback only, container port fixed at 8000 -------------
+  # `!override` REPLACES the base file's ports list. Without it the two entries
+  # would be merged and both would be published.
+  #
+  # The HOST side is adjustable with GUNICORN_HOST_PORT for the case where
+  # something else on the machine already holds 8000 -- which is not hypothetical
+  # on a box that also runs another install, and the error is an opaque
+  # "port is already allocated" from the daemon.
+  #
+  # The CONTAINER side stays 8000 and must not be changed: entrypoint.sh binds
+  # 0.0.0.0:8000, so pointing this at another container port publishes a port
+  # nothing is listening on and the site 502s.
+  web:
+    ports: !override
+      - "127.0.0.1:${GUNICORN_HOST_PORT:-8000}:8000"
+
+  # --- 3. Postgres and Redis reachable only on the internal bridge ---------
+  # Empty rather than absent: an absent key inherits whatever the base file
+  # grows later, and this file's job is to be the thing that contradicts it.
+  db:
+    ports: !override []
+
+  redis:
+    ports: !override []
+
+# The FreeRADIUS port binding is NOT here. Declaring a service named
+# `freeradius` in this file makes the whole project invalid unless
+# deploy/docker-compose.radius.yml is merged too -- which would stop a shop with
+# no router, or a development machine, from using this file at all. It lives in
+# deploy/docker-compose.radius-override.example.yml instead, so each file stands
+# on its own.

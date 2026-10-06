@@ -25,11 +25,14 @@ the HTTP status follows: 200 for ok, 503 for anything else. A load balancer must
 be able to act on the code alone.
 """
 
+from django.conf import settings
 from django.db import connection
 from django.http import JsonResponse
 from django.utils import timezone
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET
+
+from core.net import client_ip
 
 from jobs import conf
 
@@ -113,6 +116,31 @@ def healthz(request):
         # consecutive responses distinguishable without exposing anything.
         "checked_at": timezone.now().isoformat(timespec="seconds"),
     }
+
+    # What the rate limiter thinks this caller's address is.
+    #
+    # Off unless DJANGO_CLIENT_IP_DEBUG is set, because this reports the
+    # connecting address to anyone who can reach /healthz. On a site behind a
+    # proxy that is the proxy's address, so it is not a secret -- but there is no
+    # reason to hand it out by default.
+    #
+    # It exists because the shared-NAT limits make this the first thing to check
+    # when a shop reports that customers are being blocked: "one IP" is either
+    # right (the shop's NAT) or wrong (the proxy is not in
+    # DJANGO_TRUSTED_PROXY_IPS, or is not setting the header). This shows both
+    # the raw peer and the resolved address, which is the whole diagnosis.
+    if getattr(settings, "CLIENT_IP_DEBUG", False):
+        body["client_ip"] = {
+            "resolved": client_ip(request),
+            "peer": request.META.get("REMOTE_ADDR", ""),
+            "header": settings.CLIENT_IP_HEADER,
+            "trusted_proxies": list(settings.TRUSTED_PROXY_IPS),
+        }
+
+    # `status=` is required, not optional: the second POSITIONAL argument of
+    # JsonResponse is `encoder`, so passing the status positionally hands
+    # json.dumps an int as its encoder and every /healthz returns 500.
+    # Caught by a live request, not by the test suite.
     return JsonResponse(body, status=200 if healthy else 503)
 
 

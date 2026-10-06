@@ -1,9 +1,9 @@
 """Redacted request logging.
 
-M-Pesa's Daraja callback is an unsigned JSON POST to a URL, which means the only
-thing that distinguishes a genuine notification from an attacker's forgery is a
-long random token embedded in the path (`/api/mpesa/callback/<token>/`). Safaricom
-cannot send a custom header on that request, so the secret has to stay in the URL.
+Daraja's callback is an unsigned JSON POST to a URL, which means the only thing
+that distinguishes a genuine notification from an attacker's forgery is a long
+random token embedded in the path (`/api/pay/cb/<token>/`). Safaricom cannot send
+a custom header on that request, so the secret has to stay in the URL.
 
 That makes the access log a liability: gunicorn's default access log format
 records the full request line, so every legitimate callback Safaricom delivers
@@ -28,11 +28,22 @@ from __future__ import annotations
 import logging
 import re
 
+from payments.daraja import CALLBACK_PATH_PREFIX
+
 logger = logging.getLogger("hotspot.request")
 
 
-# The callback secret: any path segment following the known callback prefix.
-_CALLBACK_SECRET_RE = re.compile(r"(?P<prefix>/api/mpesa/callback/)(?P<secret>[^/]+)/")
+# The callback secret: any path segment following the callback prefix.
+#
+# Built from CALLBACK_PATH_PREFIX rather than hardcoded, so renaming the route
+# cannot leave the redactor still matching the old path -- which would silently
+# stop redacting, and the symptom is a live secret sitting in the logs.
+#
+# re.escape matters: the prefix is interpolated into a pattern, and an unescaped
+# '.' or '/' would quietly widen the match.
+_CALLBACK_SECRET_RE = re.compile(
+    r"(?P<prefix>" + re.escape(CALLBACK_PATH_PREFIX) + r")(?P<secret>[^/]+)/"
+)
 
 # The payment status token, passed as ?token=... on the JSON API.
 _TOKEN_PARAM_RE = re.compile(r"(?P<key>[?&]token=)(?P<value>[^&\s]+)")

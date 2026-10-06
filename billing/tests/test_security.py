@@ -13,6 +13,7 @@ from django.contrib.auth.models import Group, Permission, User
 from django.core.cache import cache
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
+from django.conf import settings
 from django.test import TestCase, override_settings
 from django.utils import timezone
 from django.urls import reverse
@@ -20,6 +21,7 @@ from django.urls import reverse
 from billing import services as billing_services
 from billing.models import Invoice, InvoiceItem
 from billing.reports import _csv_safe, report_csv, sales_report
+from core import middleware as core_middleware
 from core.middleware import redacted_path
 from core.net import client_ip
 from portal import services as portal_services
@@ -72,13 +74,57 @@ class PurchaseRateLimitTests(TestCase):
         with patch("portal.views.initiate_payment") as initiate:
             initiate.side_effect = lambda **kw: make_payment(amount="50.00")
             codes = [
-                self.post(phone=f"07123456{i:02d}").status_code for i in range(limit + 6)
+                self.post(phone=f"0712{n:06d}").status_code
+                for n in range(limit + 6)
             ]
         self.assertEqual(
             initiate.call_count, limit,
             "the per-IP limit must hold even when every request names a new number",
         )
         self.assertIn(429, codes)
+
+    def test_the_per_ip_limit_is_sized_for_a_whole_shop_not_one_customer(self):
+        """The regression this limit's default exists for.
+
+        Every customer on one hotspot reaches the portal through the site's own
+        NAT, so `client_ip()` is the same for all of them. The old default of 10
+        per IP per minute therefore rejected the eleventh purchase at the shop,
+        for a customer who had bought once and done nothing wrong.
+
+        50 distinct phones, one purchase each, one shared address: all must go
+        through.
+        """
+        limit = settings.PURCHASE_RATE_LIMIT_PER_IP
+        self.assertGreaterEqual(
+            limit, 100,
+            "the per-IP limit must leave room for ~100 customers sharing one NAT",
+        )
+        with patch("portal.views.initiate_payment") as initiate:
+            initiate.side_effect = lambda **kw: make_payment(amount="50.00")
+            codes = [
+                self.post(phone=f"0712{n:06d}").status_code for n in range(50)
+            ]
+        self.assertEqual(
+            initiate.call_count, 50,
+            "50 customers behind one IP must all be able to buy",
+        )
+        self.assertNotIn(429, codes)
+
+    def test_one_phone_hammering_is_still_blocked(self):
+        """The per-phone limit is the real protection and must not be relaxed."""
+        from django.test import override_settings as _override
+
+        with patch("portal.views.initiate_payment") as initiate:
+            initiate.side_effect = lambda **kw: make_payment(amount="50.00")
+            with _override(PURCHASE_RATE_LIMIT_PER_IP=200):
+                codes = [self.post(phone="0712345678").status_code for _ in range(12)]
+        self.assertIn(429, codes)
+        self.assertLessEqual(
+            initiate.call_count,
+            settings.PURCHASE_RATE_LIMIT_PER_PHONE + 1,
+            "the per-phone limit must still stop one customer hammering, "
+            "however generous the per-IP limit is",
+        )
 
     def test_the_same_number_in_four_spellings_shares_one_bucket(self):
         """The phone limit must key on the normalised MSISDN."""
@@ -281,10 +327,60 @@ class LogRedactionTests(TestCase):
             return self._full_path
 
     def test_the_callback_secret_is_not_in_the_logged_path(self):
-        request = self.FakeRequest("/api/mpesa/callback/sup3r-s3cret-value/")
+        request = self.FakeRequest("/api/pay/cb/sup3r-s3cret-value/")
         redacted = redacted_path(request)
         self.assertNotIn("sup3r-s3cret-value", redacted)
-        self.assertIn("/api/mpesa/callback/***/", redacted)
+        self.assertIn("/api/pay/cb/***/", redacted)
+
+    def test_the_redacted_prefix_is_the_live_route(self):
+        """The redactor and the URL conf must agree, or redaction silently stops.
+
+        If the route is renamed and only urls.py changes, this redactor keeps
+        matching the old prefix and every callback is logged with its live secret
+        in it. The symptom is a secret in the log file, not a test failure, so
+        the agreement is asserted rather than assumed.
+        """
+        from django.urls import resolve, reverse
+
+        from payments.daraja import CALLBACK_PATH_PREFIX
+
+        self.assertEqual(reverse("payments:mpesa-callback", args=["s3cret"]), "/api/pay/cb/s3cret/")
+
+        resolved = resolve("/api/pay/cb/s3cret/")
+        self.assertEqual(resolved.kwargs["secret"], "s3cret")
+        # And the old path is gone entirely, not merely unused.
+        from django.urls import Resolver404
+
+        with self.assertRaises(Resolver404):
+            resolve("/api/mpesa/callback/s3cret/")
+
+        # The redactor's pattern is built from the same constant.
+        self.assertIn(CALLBACK_PATH_PREFIX, core_middleware._CALLBACK_SECRET_RE.pattern)
+
+    def test_no_public_url_names_the_payment_provider(self):
+        """The callback path must not advertise the rail.
+
+        Swept over every registered URL pattern, because the point is that the
+        name is absent from the *public surface*, and one hand-edited pattern
+        elsewhere would otherwise reintroduce it.
+        """
+        from django.urls import get_resolver
+
+        def walk(resolver, prefix=""):
+            for entry in resolver.url_patterns:
+                if hasattr(entry, "url_patterns"):
+                    yield from walk(entry, prefix + str(entry.pattern))
+                else:
+                    yield prefix + str(entry.pattern)
+
+        suspicious = ("mpesa", "safaricom", "daraja", "stk")
+        for pattern in walk(get_resolver()):
+            lowered = pattern.lower()
+            for word in suspicious:
+                self.assertNotIn(
+                    word, lowered,
+                    f"public URL pattern {pattern!r} names the payment provider",
+                )
 
     def test_the_status_token_is_not_in_the_logged_path(self):
         request = self.FakeRequest("/api/payments/42/status/?token=abc123XYZ")

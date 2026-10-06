@@ -23,11 +23,22 @@ from vouchers.models import Voucher
 # How long the waiting screen keeps polling before offering "try again".
 POLL_TIMEOUT_SECONDS = 120
 
-# Sign-in throttling. Both the caller's IP and the phone number are counted, so
+# Sign-in throttling. The caller's IP and the phone number are counted, so
 # neither a single noisy device nor a spray across many devices gets through.
-LOGIN_MAX_ATTEMPTS = 5
-LOGIN_LOCKOUT_SECONDS = 15 * 60
-LOGIN_LOCKOUT_MINUTES = LOGIN_LOCKOUT_SECONDS // 60
+#
+# The two limits are NOT the same number, and the reason is the shape of a
+# hotspot. Every customer on one site reaches the portal through the same public
+# address, so an IP-keyed counter counts the whole shop, while a phone-keyed one
+# counts one person. A single number of 5 was therefore a shop-wide lockout: five
+# wrong codes from one customer locked out everyone for 15 minutes, and anyone who
+# knew the shop existed could cause that on purpose.
+#
+# So the per-phone number stays strict -- it is the one that identifies a
+# customer -- and the per-IP number is scaled for ~100 customers sharing an
+# address. All of them live in hotspot/settings.py so an operator can retune them
+# from .env; `_limits_for` below is the single place that decides which pair a
+# given scope gets. Nothing here duplicates a number, because a duplicate is how
+# the two drifted apart in the first place.
 
 
 class RedemptionError(Exception):
@@ -48,26 +59,62 @@ def _fail_key(scope, identifier):
     return f"portal:fail:{scope}:{identifier}"
 
 
+def _limits_for(scope):
+    """(max_attempts, lockout_seconds) for a scope name.
+
+    The scope string decides which pair applies, so a caller cannot accidentally
+    give an IP scope the strict per-phone budget or the reverse. Anything ending
+    in `-ip` is shared by the whole site and gets the generous pair; everything
+    else identifies one customer, one receipt or one code and stays strict.
+    """
+    from django.conf import settings
+
+    if scope == "ip":
+        return (
+            settings.LOGIN_MAX_ATTEMPTS_PER_IP,
+            settings.LOGIN_LOCKOUT_SECONDS_PER_IP,
+        )
+    if scope == "redeem-ip":
+        return (
+            settings.REDEEM_MAX_ATTEMPTS_PER_IP,
+            settings.REDEEM_LOCKOUT_SECONDS_PER_IP,
+        )
+    if scope == "redeem-code":
+        return (
+            settings.REDEEM_MAX_ATTEMPTS_PER_CODE,
+            settings.REDEEM_LOCKOUT_SECONDS_PER_CODE,
+        )
+    if scope.startswith("recover-") and scope.endswith("-ip"):
+        return (
+            settings.RECOVER_MAX_ATTEMPTS_PER_IP,
+            settings.RECOVER_LOCKOUT_SECONDS_PER_IP,
+        )
+    # Per-phone, per-receipt, per-code-by-default: strict, as before.
+    return settings.LOGIN_MAX_ATTEMPTS, settings.LOGIN_LOCKOUT_SECONDS
+
+
 def login_locked_out(scope, identifier):
     """True when this identifier has burnt through its attempts."""
-    return cache.get(_fail_key(scope, identifier), 0) >= LOGIN_MAX_ATTEMPTS
+    max_attempts, _ = _limits_for(scope)
+    return cache.get(_fail_key(scope, identifier), 0) >= max_attempts
 
 
 def record_login_failure(scope, identifier):
     """Count a failed attempt and return the running total.
 
-    The counter expires LOGIN_LOCKOUT_SECONDS after the *first* failure, so a
-    persistent attacker is always eventually released rather than locked out
-    forever by their own activity.
+    The counter expires after the *first* failure, so a persistent attacker is
+    always eventually released rather than locked out forever by their own
+    activity.
     """
+    _, lockout_seconds = _limits_for(scope)
     key = _fail_key(scope, identifier)
-    if cache.add(key, 1, timeout=LOGIN_LOCKOUT_SECONDS):
+    if cache.add(key, 1, timeout=lockout_seconds):
         return 1
     try:
         return cache.incr(key)
     except ValueError:
         # Key vanished between the add and the incr.
-        cache.set(key, 1, timeout=LOGIN_LOCKOUT_SECONDS)
+        cache.set(key, 1, timeout=lockout_seconds)
         return 1
 
 

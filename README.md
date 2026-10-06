@@ -241,7 +241,7 @@ account.
 | --- | --- | --- |
 | `POST` | `/api/payments/initiate/` | Start a payment and fire the STK push |
 | `GET` | `/api/payments/<id>/status/?token=…` | Read the outcome |
-| `POST` | `/api/mpesa/callback/<secret>/` | Safaricom's callback (configured by Daraja) |
+| `POST` | `/api/pay/cb/<secret>/` | Safaricom's callback (configured by Daraja) |
 
 ```bash
 # Start a payment. Returns the token needed to poll the status.

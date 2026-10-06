@@ -9,6 +9,7 @@ from datetime import timedelta
 from decimal import Decimal
 from unittest.mock import patch
 
+from django.conf import settings
 from django.core.cache import cache
 from django.db import connection
 from django.test import TestCase
@@ -349,30 +350,81 @@ class LoginTests(TestCase):
         self.assertNotIn("does not exist", unknown_phone)
 
     def test_lockout_after_max_attempts(self):
-        for _ in range(services.LOGIN_MAX_ATTEMPTS):
+        for _ in range(settings.LOGIN_MAX_ATTEMPTS):
             self.sign_in(code="WRONG1")
 
         response = self.sign_in(code="WRONG1")
         self.assertEqual(response.status_code, 429)
         self.assertIn("Too many attempts", response.content.decode())
-        self.assertIn(str(services.LOGIN_LOCKOUT_MINUTES), response.content.decode())
+        self.assertIn(str(settings.LOGIN_LOCKOUT_SECONDS // 60), response.content.decode())
         # Never signed in along the way.
         self.assertIsNone(self.client.session.get("portal_customer_id"))
 
     def test_correct_credentials_after_a_lockout_are_still_refused(self):
-        for _ in range(services.LOGIN_MAX_ATTEMPTS):
+        for _ in range(settings.LOGIN_MAX_ATTEMPTS):
             self.sign_in(code="WRONG1")
         response = self.sign_in()  # right code, still locked
         self.assertEqual(response.status_code, 429)
 
     def test_lockout_is_per_phone_too(self):
-        for _ in range(services.LOGIN_MAX_ATTEMPTS):
+        """One customer's failures lock that customer out.
+
+        Behaviour change, deliberately. This used to assert the opposite for the
+        shared address -- that a different phone on the same IP is refused once
+        the customer's own counter filled -- because a single number of attempts
+        was shared between the two scopes. On a hotspot, where every customer
+        arrives through the site's one public address, that meant five wrong codes
+        from one customer locked out everyone, and anyone who knew the shop
+        existed could cause it deliberately.
+        """
+        for _ in range(settings.LOGIN_MAX_ATTEMPTS):
             self.sign_in(code="WRONG1")
-        # A different phone on the same IP is also refused: both counters are set.
+        # The same phone is still refused, right code or not.
+        self.assertEqual(self.sign_in().status_code, 429)
+
+    def test_a_few_failures_do_not_lock_out_a_different_customer(self):
+        """The point of the change: the shared address is not a shared lockout.
+
+        One customer mashing the wrong code is their own problem.
+        """
+        for _ in range(settings.LOGIN_MAX_ATTEMPTS + 2):
+            self.sign_in(code="WRONG1")
         response = self.client.post(
             reverse("portal:login"), {"phone": "0728888888", "code": "WRONG1"}
         )
-        self.assertEqual(response.status_code, 429)
+        self.assertNotEqual(
+            response.status_code, 429,
+            "another customer behind the same public address must not be locked "
+            "out by someone else's mistakes",
+        )
+
+    def test_a_runaway_from_one_address_is_still_locked_out(self):
+        """The per-IP backstop survives, just at a shop-sized threshold.
+
+        Without this, "make per-IP generous" would mean "delete the per-IP limit",
+        and an attacker with one machine could grind through the login form
+        indefinitely.
+
+        The attempts use *different* numbers, which is both the realistic attack
+        and the only way to drive this counter: the per-phone lockout fires after
+        five and the view then short-circuits, so hammering one number would
+        never reach the per-IP threshold at all.
+        """
+        from django.urls import reverse as _reverse
+
+        for n in range(settings.LOGIN_MAX_ATTEMPTS_PER_IP + 1):
+            self.client.post(
+                _reverse("portal:login"),
+                {"phone": f"0712{n:06d}", "code": "WRONG1"},
+            )
+        response = self.client.post(
+            _reverse("portal:login"), {"phone": "0728888888", "code": "WRONG1"}
+        )
+        self.assertEqual(
+            response.status_code, 429,
+            "a runaway from one address must still be stopped, and the threshold "
+            "must be the per-IP one, not the per-phone one",
+        )
 
     def test_blocked_customer_cannot_sign_in(self):
         self.customer.is_blocked = True
@@ -810,7 +862,7 @@ class RecoverVoucherTests(TestCase):
 
     def test_reveal_is_rate_limited(self):
         self.step_one()
-        for _ in range(services.LOGIN_MAX_ATTEMPTS):
+        for _ in range(settings.LOGIN_MAX_ATTEMPTS):
             self.client.post(reverse("portal:reveal-code"), {"receipt": "WRONG123"})
         response = self.client.post(reverse("portal:reveal-code"), {"receipt": "WRONG123"})
         self.assertEqual(response.status_code, 429)

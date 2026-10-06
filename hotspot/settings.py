@@ -303,20 +303,50 @@ REDIS_MAXMEMORY_POLICY = env("REDIS_MAXMEMORY_POLICY", "noeviction")
 # allowlist derive their address from this.
 #
 # When you put nginx/Caddy/Traefik in front, add the proxy's own address here,
-# e.g. DJANGO_TRUSTED_PROXY_IPS=172.18.0.1. Only then is X-Forwarded-For read,
+# e.g. DJANGO_TRUSTED_PROXY_IPS=172.29.0.1. Only then is a client-IP header read,
 # and only for requests that actually arrived from that peer.
+#
+# CIDR blocks are accepted as well as bare addresses, so a whole Docker bridge
+# can be listed: DJANGO_TRUSTED_PROXY_IPS=172.29.0.0/24. Without that, pinning
+# the bridge subnet and then having to name 254 gateway addresses would be a
+# strong incentive to leave this empty.
 #
 # The pairing that matters: this list must be set exactly when a proxy IS in
 # front, and left empty exactly when one is not. Both mistakes are real:
 #   empty with a proxy in front  -> every request appears to come from the
 #                                   proxy, so the per-IP rate limits collapse
-#                                   into one shared bucket;
-#   populated with no proxy      -> X-Forwarded-For becomes attacker-controlled
-#                                   again and any client can forge a new
-#                                   bucket per request.
+#                                   into one shared bucket. On a hotspot, where
+#                                   every customer already shares one public
+#                                   address, that means the limit applies to the
+#                                   whole shop rather than to one caller.
+#   populated with no proxy      -> the client-IP header becomes attacker-
+#                                   controlled again and any client can forge a
+#                                   new bucket per request.
 # core.checks warns at startup when DEBUG is off and this is empty, because
 # "I put a proxy in front and forgot this" is the common and dangerous case.
 TRUSTED_PROXY_IPS = env_list("DJANGO_TRUSTED_PROXY_IPS")
+
+# Which header carries the real client address, when there is a proxy:
+#
+#   x_forwarded_for    default. nginx, Caddy, Traefik, HAProxy.
+#   cf_connecting_ip   Cloudflare, for a tunnel in front of nginx.
+#   remote_addr        trust no header at all; use the socket peer.
+#
+# Read only for requests whose peer is in TRUSTED_PROXY_IPS above, so this
+# setting never widens the trust boundary by itself. For x_forwarded_for, core.net
+# uses the rightmost entry that is NOT a trusted proxy -- see the module docstring
+# for why the leftmost entry is forgeable and must not be used.
+#
+# An unrecognised value falls back to remote_addr rather than raising: a typo
+# must not take the site down, and remote_addr trusts nothing.
+CLIENT_IP_HEADER = env("DJANGO_CLIENT_IP_HEADER", "x_forwarded_for")
+
+# Report the resolved client address in /healthz. Off by default: it hands the
+# connecting address to anyone who can reach that endpoint. Turn it on when a
+# shop reports customers being blocked and you need to know whether the limiter
+# sees one address (the site's NAT, correctly) or one address because the proxy
+# is missing from TRUSTED_PROXY_IPS or is not setting the header.
+CLIENT_IP_DEBUG = env_bool("DJANGO_CLIENT_IP_DEBUG", False)
 
 CACHES = {
     "default": {
@@ -545,19 +575,48 @@ MPESA_TIMEOUT_SECONDS = env_int("MPESA_TIMEOUT_SECONDS", 15)
 MPESA_MAX_RETRIES = env_int("MPESA_MAX_RETRIES", 3)
 MPESA_BACKOFF_FACTOR = env_float("MPESA_BACKOFF_FACTOR", 1.5)
 
-# Rate limiting for the public initiate-payment endpoint.
-PAYMENT_RATE_LIMIT_PER_IP = env_int("PAYMENT_RATE_LIMIT_PER_IP", 10)
+# ---------------------------------------------------------------------------
+# Rate limiting
+# ---------------------------------------------------------------------------
+# THE SHAPE OF THIS, AND WHY
+#
+# Every hotspot has exactly one public IP. Every customer on that hotspot reaches
+# the portal through the site's own NAT, so `client_ip()` returns the SAME address
+# for all of them. A per-IP limit is therefore not a per-customer limit: it is a
+# per-shop limit, and every customer behind it shares one bucket.
+#
+# With the old defaults (10 per IP per 60s on both purchase paths) the eleventh
+# purchase in a single minute at the whole shop was rejected with a bare 429 --
+# for a customer who had bought once and done nothing wrong. The login and redeem
+# lockouts were worse: 5 failed attempts from the shop's own address locked out
+# *every* customer for 15 minutes, and anyone could cause that deliberately by
+# failing five logins.
+#
+# So the per-IP numbers below are deliberately generous: sized for roughly 100
+# customers behind one address, each doing the handful of requests a purchase
+# takes. They are a backstop against a runaway script, not the primary control.
+#
+# THE PRIMARY CONTROLS ARE THE PER-PHONE AND PER-VOUCHER LIMITS, and those stay
+# strict. They key on the thing being protected rather than on where the request
+# came from, so one customer hammering cannot affect anyone else -- which is
+# exactly the property a shared IP cannot provide. The per-IP limit also cannot
+# simply be deleted: an attacker spraying 40 *different* handset numbers from one
+# address never touches a per-phone bucket, and only the IP limit stops that from
+# burning Daraja quota and sending unsolicited STK prompts to strangers.
+#
+# The defaults are sized for ~100 customers on one NAT. If you run a much larger
+# site, raise *_PER_IP rather than weakening the per-phone or per-voucher limits.
+
+# The portal purchase page and the JSON API are separate code paths to the same
+# wallet, and both fire real STK pushes.
+PAYMENT_RATE_LIMIT_PER_IP = env_int("PAYMENT_RATE_LIMIT_PER_IP", 200)
 PAYMENT_RATE_LIMIT_IP_WINDOW_SECONDS = env_int("PAYMENT_RATE_LIMIT_IP_WINDOW_SECONDS", 60)
 PAYMENT_RATE_LIMIT_PER_PHONE = env_int("PAYMENT_RATE_LIMIT_PER_PHONE", 3)
 PAYMENT_RATE_LIMIT_PHONE_WINDOW_SECONDS = env_int(
     "PAYMENT_RATE_LIMIT_PHONE_WINDOW_SECONDS", 120
 )
 
-# The same limits for the portal's own purchase page, which is a separate code
-# path to the JSON API and was previously unthrottled: it calls
-# initiate_payment directly, so an unauthenticated visitor could fire unlimited
-# STK pushes and spend the merchant's Daraja quota.
-PURCHASE_RATE_LIMIT_PER_IP = env_int("PURCHASE_RATE_LIMIT_PER_IP", 10)
+PURCHASE_RATE_LIMIT_PER_IP = env_int("PURCHASE_RATE_LIMIT_PER_IP", 200)
 PURCHASE_RATE_LIMIT_IP_WINDOW_SECONDS = env_int(
     "PURCHASE_RATE_LIMIT_IP_WINDOW_SECONDS", 60
 )
@@ -565,6 +624,32 @@ PURCHASE_RATE_LIMIT_PER_PHONE = env_int("PURCHASE_RATE_LIMIT_PER_PHONE", 3)
 PURCHASE_RATE_LIMIT_PHONE_WINDOW_SECONDS = env_int(
     "PURCHASE_RATE_LIMIT_PHONE_WINDOW_SECONDS", 120
 )
+
+# Wrong-credential lockouts: portal login, voucher redeem and payment recovery.
+#
+# These count FAILED attempts, and they used to allow only 5 per IP. On a shared
+# hotspot address that is a shop-wide lockout waiting to happen, and a cheap
+# denial of service against a named competitor: five wrong passwords from inside
+# the shop locks out every customer for a quarter of an hour.
+#
+# The per-IP numbers are now scaled to the same ~100 customers, and the per-phone
+# and per-code limits below are what actually stops guessing. Per-code matters
+# most here: it was missing entirely, so a voucher code could be retried from a
+# fresh address forever. Now one code, retried from anywhere, runs out of tries.
+LOGIN_MAX_ATTEMPTS = env_int("LOGIN_MAX_ATTEMPTS", 5)
+LOGIN_LOCKOUT_SECONDS = env_int("LOGIN_LOCKOUT_SECONDS", 900)
+LOGIN_MAX_ATTEMPTS_PER_IP = env_int("LOGIN_MAX_ATTEMPTS_PER_IP", 60)
+LOGIN_LOCKOUT_SECONDS_PER_IP = env_int("LOGIN_LOCKOUT_SECONDS_PER_IP", 900)
+
+# Voucher redeem, keyed on the code being tried as well as on IP and customer.
+REDEEM_MAX_ATTEMPTS_PER_IP = env_int("REDEEM_MAX_ATTEMPTS_PER_IP", 60)
+REDEEM_LOCKOUT_SECONDS_PER_IP = env_int("REDEEM_LOCKOUT_SECONDS_PER_IP", 900)
+REDEEM_MAX_ATTEMPTS_PER_CODE = env_int("REDEEM_MAX_ATTEMPTS_PER_CODE", 5)
+REDEEM_LOCKOUT_SECONDS_PER_CODE = env_int("REDEEM_LOCKOUT_SECONDS_PER_CODE", 900)
+
+# Payment recovery, which reveals whether a receipt belongs to a number.
+RECOVER_MAX_ATTEMPTS_PER_IP = env_int("RECOVER_MAX_ATTEMPTS_PER_IP", 60)
+RECOVER_LOCKOUT_SECONDS_PER_IP = env_int("RECOVER_LOCKOUT_SECONDS_PER_IP", 900)
 
 LOGGING = {
     "version": 1,

@@ -88,15 +88,17 @@ jobs:
           # sourced lib.sh is analysed in the context of the script that uses it.
           shellcheck -x -s bash -S warning deploy/cloud/*.sh \
             deploy/cloud/tests/*.sh \
+            deploy/tests/*.sh \
             deploy/backup.sh deploy/restore_drill.sh entrypoint.sh
 
-      # Every script must parse as bash. They are bash, not sh: `sh -n` fails on
-      # `${x//y/z}` and process substitution, so a passing sh check would be
+# Every script must parse as bash. They are bash, not sh: `sh -n` fails on
+      # ${x//y/z} and process substitution, so a passing sh check would be
       # meaningless.
       - name: Parse every script as bash
         run: |
-          for f in deploy/cloud/*.sh deploy/cloud/tests/*.sh deploy/backup.sh \
-                   deploy/restore_drill.sh entrypoint.sh; do
+          for f in deploy/cloud/*.sh deploy/cloud/tests/*.sh \
+                   deploy/tests/*.sh deploy/backup.sh deploy/restore_drill.sh \
+                   entrypoint.sh; do
             bash -n "$f" && echo "ok    $f"
           done
 
@@ -104,6 +106,11 @@ jobs:
       # No Docker and no root needed, so this runs anywhere CI does.
       - name: Cloud library unit tests
         run: bash deploy/cloud/tests/lib_test.sh
+
+      # The deployment overrides, checked against compose's real merge rules.
+      # Needs the docker CLI for `compose config`, which is preinstalled here.
+      - name: Deployment overrides merge the way they claim
+        run: bash deploy/tests/compose_deploy_test.sh
 
       - name: The tenant override must not leak the repository's secrets
         run: |
@@ -137,6 +144,44 @@ jobs:
               || { echo "::error::README does not link to $doc"; exit 1; }
             echo "ok    $doc"
           done
+
+      - name: The deployment guide matches the repository
+        run: |
+          set -euo pipefail
+          guide=deploy/DEPLOYMENT.md
+          test -s "$guide" || { echo "::error::$guide is missing or empty"; exit 1; }
+
+          # The callback route was renamed. A guide still naming the old path
+          # would send an operator to configure nginx and Cloudflare for a URL
+          # that now 404s, and the payment callback would silently stop.
+          if grep -q 'api/mpesa/callback' "$guide"; then
+            echo "::error::$guide still references the removed callback path"
+            exit 1
+          fi
+          grep -q 'api/pay/cb/' "$guide" \
+            || { echo "::error::$guide does not mention the live callback path"; exit 1; }
+
+          # Both deployment paths must stay documented.
+          for label in '\[PATH A\]' '\[PATH B\]'; do
+            grep -q "$label" "$guide" \
+              || { echo "::error::$guide has lost its $label section"; exit 1; }
+          done
+          echo "ok    $guide"
+
+      - name: Variable names in the deployment guide exist in .env.example
+        run: |
+          set -euo pipefail
+          # The guide's most costly error class was a variable name that does
+          # not exist, because the application then ignores it and the operator
+          # debugs the wrong thing. Every DJANGO_/REDIS_/RADIUS_/BACKUP_/MPESA_
+          # name the guide tells an operator to set must be real.
+          missing=0
+          for name in $(grep -oE '\b(DJANGO|REDIS|RADIUS|BACKUP|MPESA|TELEGRAM)_[A-Z0-9_]+' \
+                        deploy/DEPLOYMENT.md | sort -u); do
+            grep -qE "^${name}=" .env.example \
+              || { echo "::error::guide names ${name}, which is not in .env.example"; missing=1; }
+          done
+          exit $missing
 
   test:
     name: Checks and tests
@@ -209,9 +254,9 @@ jobs:
           fi
           exit $STATUS
         env:
-          # 812 as of 303cd41, verified locally. Raise this in the same commit
+          # 879 as of the pre-deployment fixes. Raise this in the same commit
           # that adds tests.
-          EXPECTED_MIN_TESTS: 812
+          EXPECTED_MIN_TESTS: 879
 
   docker-build:
     name: Docker image builds

@@ -236,7 +236,7 @@ def _lockout_message(request):
     """Build the lockout text with the real wait time."""
     language = context_processors.get_language(request)
     return translate("locked_out", language).format(
-        minutes=services.LOGIN_LOCKOUT_MINUTES
+        minutes=settings.LOGIN_LOCKOUT_SECONDS // 60
     )
 
 
@@ -389,18 +389,28 @@ def redeem(request):
             code = form.cleaned_data["code"]
 
             # A voucher code is a bearer token for paid bandwidth, and this
-            # endpoint is unauthenticated, so it is throttled on both the caller
-            # and the number being charged. Scope is "redeem", separate from
-            # "phone", so guessing codes here cannot burn a victim's sign-in
-            # lockout.
+            # endpoint is unauthenticated, so it is throttled on all three of:
+            # the caller, the number being charged, and the CODE itself.
+            #
+            # The code limit is the one that was missing. IP and phone can both be
+            # abandoned and a new one used: rotate the source address and retry
+            # the same code forever. Keying on the code makes one code run out of
+            # tries no matter where the attempt comes from, which is what stops
+            # an attacker hammering a code they have partially guessed.
+            #
+            # Scopes are distinct from "phone" so guessing codes here cannot burn
+            # a customer's sign-in lockout, and the code key is normalised first
+            # so "abcd2345" and "ABCD-2345" are one bucket rather than two.
             redeem_ip = client_ip(request)
             redeem_phone = _rate_limit_phone(phone)
+            redeem_code = services.normalize_voucher_code(code)
             if (
                 services.login_locked_out("redeem-ip", redeem_ip)
                 or (
                     redeem_phone
                     and services.login_locked_out("redeem-phone", redeem_phone)
                 )
+                or services.login_locked_out("redeem-code", redeem_code)
             ):
                 return render(
                     request,
@@ -427,6 +437,7 @@ def redeem(request):
                 services.record_login_failure("redeem-ip", redeem_ip)
                 if redeem_phone:
                     services.record_login_failure("redeem-phone", redeem_phone)
+                services.record_login_failure("redeem-code", redeem_code)
                 return render(
                     request,
                     "portal/redeem.html",
@@ -436,6 +447,7 @@ def redeem(request):
 
             services.clear_login_failures("redeem-ip", redeem_ip)
             services.clear_login_failures("redeem-phone", redeem_phone or "")
+            services.clear_login_failures("redeem-code", redeem_code)
             request.session.cycle_key()
             request.session[SESSION_CUSTOMER_ID] = customer.pk
             request.session[SESSION_VOUCHER_ID] = voucher.pk
