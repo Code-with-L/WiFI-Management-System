@@ -30,15 +30,21 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 SLUG=acme
-# Paths that must be recognisable as the tenant's own. On Linux these are real
-# absolute paths; the test only compares the merged strings, never touches them.
-TENANT_ROOT_FAKE="/opt/tenants/acme"
+# A writable path that stands in for the real tenant root.
+#
+# It does NOT have to be /opt/tenants. Only the *string* matters: the test
+# compares what compose merged, so any distinctive absolute path works. Using a
+# hard-coded /opt/tenants made this fail anywhere the runner is not root, which
+# is everywhere in CI -- mkdir: permission denied, and then compose cannot
+# resolve the env_file and the whole check errors out for the wrong reason.
+TENANT_FAKE_ROOT="$(mktemp -d)/tenants"
+TENANT_ROOT_FAKE="$TENANT_FAKE_ROOT/$SLUG"
 
 command -v docker >/dev/null 2>&1 || { echo "SKIP: docker not available"; exit 0; }
 docker compose version >/dev/null 2>&1 || { echo "SKIP: compose plugin not available"; exit 0; }
 
 WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"' EXIT
+trap 'rm -rf "$WORK" "$TENANT_FAKE_ROOT"' EXIT
 
 # The tenant's .env, which is what must end up in the containers.
 cat > "$WORK/tenant.env" <<EOF
@@ -237,7 +243,3 @@ if failures:
 print("  the tenant is isolated: its own secrets, its own domain, its own code.")
 PY
 
-# Clean up the fake absolute path if we created one outside the workdir.
-if [ -f "$TENANT_ROOT_FAKE/.env" ] && [ "${TENANT_ROOT_FAKE#/opt/tenants}" != "$TENANT_ROOT_FAKE" ]; then
-    rm -rf "$TENANT_ROOT_FAKE"
-fi

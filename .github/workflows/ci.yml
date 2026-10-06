@@ -107,7 +107,10 @@ jobs:
 
       - name: The tenant override must not leak the repository's secrets
         run: |
-          sudo apt-get install -y -qq docker-compose-plugin
+          # Docker Compose v2 is preinstalled on GitHub's runners. Do not try to
+          # install it: `docker-compose-plugin` lives in Docker's apt repository,
+          # not Ubuntu's, so the install line fails on a runner that already has
+          # a perfectly good compose.
           docker compose version
           # The single most dangerous file in the project. It is checked against
           # the real compose merge rules rather than by reading the YAML back,
@@ -206,8 +209,9 @@ jobs:
           fi
           exit $STATUS
         env:
-          # 812 as of 303cd41. Raise this in the same commit that adds tests.
-    EXPECTED_MIN_TESTS: 812
+          # 812 as of 303cd41, verified locally. Raise this in the same commit
+          # that adds tests.
+          EXPECTED_MIN_TESTS: 812
 
   docker-build:
     name: Docker image builds
