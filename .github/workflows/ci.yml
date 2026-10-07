@@ -254,9 +254,9 @@ jobs:
           fi
           exit $STATUS
         env:
-          # 969 as of the doctor and payment-drill work. Raise this in the same
+          # 970 as of the doctor and payment-drill work. Raise this in the same
           # commit that adds tests.
-          EXPECTED_MIN_TESTS: 969
+          EXPECTED_MIN_TESTS: 970
 
       # The doctor's own contract, exercised the way an operator would run it.
       #

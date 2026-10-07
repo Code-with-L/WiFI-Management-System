@@ -458,6 +458,11 @@ def rate_limits_sized_for_shared_nat(ctx):
         value = _int_setting(ctx, name)
         if value >= SHARED_NAT_FLOOR[name]:
             continue
+        # Only claim the container is stale when a .env file was actually read and
+        # it disagrees. Without a readable .env there is nothing to compare
+        # against, and asserting "stale" from the live value alone would send the
+        # operator to re-create containers when the real problem is a missing or
+        # unreadable file.
         from_file = _dotenv_value(name)
         if from_file is not None and from_file != value:
             stale.append(f"{name}={value} (the .env says {from_file})")

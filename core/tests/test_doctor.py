@@ -296,13 +296,40 @@ class RateLimitCheckTests(SimpleTestCase):
         self.assertEqual(result.status, FAIL)
 
     def test_stale_container_is_reported_separately_from_a_bad_env(self):
-        """A .env that is already correct but a container that never re-read it."""
-        result = config_checks.rate_limits_sized_for_shared_nat(
-            fake_context(settings_overrides={
-                "PAYMENT_RATE_LIMIT_PER_IP": 10}, env={}))
+        """A .env that is already correct but a container that never re-read it.
+
+        This was broken by CI first: the test passed locally because the
+        developer's `.env` was on disk to compare against, and failed on the
+        runner, where no `.env` exists. It now writes a real one.
+        """
+        handle = tempfile.NamedTemporaryFile("w", suffix=".env", delete=False)
+        handle.write("PAYMENT_RATE_LIMIT_PER_IP=200\n")
+        handle.close()
+        self.addCleanup(os.unlink, handle.name)
+
+        with mock.patch.object(config_checks, "_dotenv_path",
+                               return_value=handle.name):
+            result = config_checks.rate_limits_sized_for_shared_nat(
+                fake_context(settings_overrides={
+                    "PAYMENT_RATE_LIMIT_PER_IP": 10}))
         self.assertEqual(result.status, FAIL)
         self.assertIn("stale container", result.message)
         self.assertIn("--force-recreate", result.fix)
+
+    def test_without_an_env_file_a_small_limit_is_not_called_stale(self):
+        """No .env to compare against means no claim of staleness.
+
+        Without this, CI reported 'restart your containers' for an install that
+        simply had a small value configured, which sends the operator down the
+        wrong path entirely.
+        """
+        with mock.patch.object(config_checks, "_dotenv_path", return_value=""):
+            result = config_checks.rate_limits_sized_for_shared_nat(
+                fake_context(settings_overrides={
+                    "PAYMENT_RATE_LIMIT_PER_IP": 10}))
+        self.assertEqual(result.status, FAIL)
+        self.assertNotIn("stale", result.message.lower())
+        self.assertIn("PAYMENT_RATE_LIMIT_PER_IP=200", result.fix)
 
     def test_below_the_floor_fails(self):
         result = config_checks.rate_limits_sized_for_shared_nat(
