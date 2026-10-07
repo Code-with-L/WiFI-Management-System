@@ -419,36 +419,56 @@ jobs:
             || { echo "::error::the drill failed without refusing"; exit 1; }
           echo "the drill refused production"
 
-      # Against sandbox credentials the drill walks the whole chain. It has no
+# Against sandbox credentials the drill walks the whole chain. It has no
       # FreeRADIUS here, so those steps are expected to skip rather than fail.
+      #
+      # No --keep: the drill cleans up after itself, and that teardown is the
+      # point of the next step.
       - name: The drill walks a sandbox payment end to end
         env:
           MPESA_ENV: sandbox
           MPESA_CALLBACK_BASE_URL: https://ci.example
-        run: |
-          python manage.py sandbox_payment_drill --no-radius --keep
+        run: python manage.py sandbox_payment_drill --no-radius
 
-      - name: The drill cleaned up after itself
+      # A drill that leaves rows behind is worse than no drill: run twice a day
+      # on a live shop it would accumulate test packages, test customers and
+      # test payments into the billing tables. This counts the database before
+      # and after in the *same* step, so nothing can reset between the two.
+      - name: The drill leaves nothing behind
         run: |
           python - <<'PY'
+          from io import StringIO
+
+          from django.core.management import call_command
+
           from billing.models import Invoice
           from customers.models import Customer
           from packages.models import Package
           from payments.models import Payment
           from vouchers.models import Voucher
 
-          # --keep was passed above so the steps could be inspected; this proves
-          # what they created is identifiable and names itself DRILL-* / a
-          # drill phone, which is what makes it safe to delete.
-          drill_packages = Package.objects.filter(name__startswith="DRILL-")
-          assert drill_packages.exists(), "the drill created nothing at all"
-          assert Payment.objects.filter(
-              package__in=drill_packages).exists(), "no payment was created"
-          Invoice.objects.filter(source_payment__package__in=drill_packages).delete()
-          Voucher.objects.filter(package__in=drill_packages).delete()
-          Payment.objects.filter(package__in=drill_packages).delete()
-          drill_packages.delete()
-          print("drill artefacts identified and removed")
+          MODELS = (Package, Payment, Voucher, Customer, Invoice)
+
+          def counts():
+              return {m.__name__: m.objects.count() for m in MODELS}
+
+          before = counts()
+          out = StringIO()
+          try:
+              call_command("sandbox_payment_drill", "--no-radius", stdout=out)
+          except SystemExit as exit_code:
+              assert exit_code.code == 0, out.getvalue()
+
+          after = counts()
+          print("before:", before)
+          print("after: ", after)
+          assert after == before, f"the drill left rows behind: {before} -> {after}"
+          # And nothing it names is still there.
+          assert not Package.objects.filter(
+              name__startswith="DRILL-").exists(), "a DRILL-* package survived"
+          assert not Payment.objects.filter(
+              package__name__startswith="DRILL-").exists(), "a drill payment survived"
+          print("the drill created nothing and left nothing behind")
           PY
 
   docker-build:
