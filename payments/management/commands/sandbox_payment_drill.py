@@ -101,6 +101,17 @@ class Command(BaseCommand):
             help="Do not delete the drill's rows afterwards, so they can be inspected.",
         )
         parser.add_argument(
+            "--verify-cleanup",
+            action="store_true",
+            dest="verify_cleanup",
+            help=(
+                "Count the drill's tables before and after, and fail if the counts "
+                "differ. Teardown is the part of a drill that silently stops "
+                "working, and this is how it gets noticed before a daily drill has "
+                "been seeding test rows into the billing tables for a month."
+            ),
+        )
+        parser.add_argument(
             "--no-radius",
             action="store_true",
             dest="no_radius",
@@ -146,6 +157,7 @@ class Command(BaseCommand):
         elif not (settings.MPESA_CALLBACK_BASE_URL or "").strip():
             override["MPESA_CALLBACK_BASE_URL"] = "https://drill.invalid"
 
+        before = self._row_counts() if options["verify_cleanup"] else None
         try:
             context = override_settings(**override) if override else _null_context()
             with context:
@@ -172,7 +184,50 @@ class Command(BaseCommand):
                         )
                     )
 
+        if before is not None:
+            after = self._row_counts()
+            steps.append(self._step_cleanup_verified(before, after))
+
         self._report(steps)
+
+    def _row_counts(self):
+        """Counts of everything the drill touches, for the cleanup assertion."""
+        from billing.models import Invoice
+        from customers.models import Customer
+        from packages.models import Package
+        from payments.models import Payment
+        from radius.models import Radacct
+        from vouchers.models import Voucher
+
+        return {
+            "packages": Package.objects.count(),
+            "payments": Payment.objects.count(),
+            "vouchers": Voucher.objects.count(),
+            "customers": Customer.objects.count(),
+            "invoices": Invoice.objects.count(),
+            "radacct": Radacct.objects.count(),
+        }
+
+    def _step_cleanup_verified(self, before, after):
+        step = Step("cleanup verified")
+        if before == after:
+            return step.ok(
+                "every table the drill touches holds the same row count it did "
+                f"before the drill started ({sum(before.values())} rows in total)"
+            )
+        drifted = {
+            table: (before[table], after[table])
+            for table in before
+            if before[table] != after[table]
+        }
+        return step.bad(
+            "the drill changed these row counts and did not put them back: "
+            + "; ".join(
+                f"{table} {was} -> {now}" for table, (was, now) in drifted.items()
+            )
+            + ". Run it repeatedly on a live shop and it will seed test data into "
+            "the billing tables.",
+        )
 
     def _run_drill(self, steps, created, options):
         steps.append(self._step_fixture(created))

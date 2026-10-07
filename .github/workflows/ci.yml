@@ -254,9 +254,9 @@ jobs:
           fi
           exit $STATUS
         env:
-          # 970 as of the doctor and payment-drill work. Raise this in the same
+          # 972 as of the doctor and payment-drill work. Raise this in the same
           # commit that adds tests.
-          EXPECTED_MIN_TESTS: 970
+          EXPECTED_MIN_TESTS: 972
 
       # The doctor's own contract, exercised the way an operator would run it.
       #
@@ -430,47 +430,13 @@ jobs:
           MPESA_CALLBACK_BASE_URL: https://ci.example
         run: python manage.py sandbox_payment_drill --no-radius
 
-      # A drill that leaves rows behind is worse than no drill: run twice a day
-      # on a live shop it would accumulate test packages, test customers and
-      # test payments into the billing tables. This counts the database before
-      # and after in the *same* step, so nothing can reset between the two.
+      # Teardown is the part of a drill that silently stops working: run twice a
+      # day on a live shop, a drill that stopped cleaning up would seed test
+      # packages, customers and payments into the billing tables. --verify-cleanup
+      # counts the tables before and after inside the command, so the assertion
+      # cannot pass because something reset between two separate steps.
       - name: The drill leaves nothing behind
-        run: |
-          python - <<'PY'
-          from io import StringIO
-
-          from django.core.management import call_command
-
-          from billing.models import Invoice
-          from customers.models import Customer
-          from packages.models import Package
-          from payments.models import Payment
-          from vouchers.models import Voucher
-
-          MODELS = (Package, Payment, Voucher, Customer, Invoice)
-
-          def counts():
-              return {m.__name__: m.objects.count() for m in MODELS}
-
-          before = counts()
-          out = StringIO()
-          try:
-              call_command("sandbox_payment_drill", "--no-radius", stdout=out)
-          except SystemExit as exit_code:
-              assert exit_code.code == 0, out.getvalue()
-
-          after = counts()
-          print("before:", before)
-          print("after: ", after)
-          assert after == before, f"the drill left rows behind: {before} -> {after}"
-          # And nothing it names is still there.
-          assert not Package.objects.filter(
-              name__startswith="DRILL-").exists(), "a DRILL-* package survived"
-          assert not Payment.objects.filter(
-              package__name__startswith="DRILL-").exists(), "a drill payment survived"
-          print("the drill created nothing and left nothing behind")
-          PY
-
+        run: python manage.py sandbox_payment_drill --no-radius --verify-cleanup
   docker-build:
     name: Docker image builds
     runs-on: ubuntu-latest

@@ -677,6 +677,43 @@ class DrillRefusalTests(TestCase):
                 call_command("sandbox_payment_drill")
         self.assertIn("sandbox", str(raised.exception))
 
+    def test_verify_cleanup_reports_when_nothing_was_left_behind(self):
+        """--verify-cleanup counts the tables around the run, inside the command.
+
+        This assertion used to live in CI as a heredoc comparing counts across
+        two separate steps, which needed Django bootstrapped by hand and so only
+        failed on the runner. Moving it into the command means it runs anywhere
+        `manage.py` does, and the test below exercises the same code path.
+        """
+        from payments.management.commands.sandbox_payment_drill import Command
+
+        command = Command()
+        before = {"packages": 1, "payments": 0, "vouchers": 2, "customers": 3,
+                  "invoices": 0, "radacct": 4}
+        self.assertEqual(
+            command._step_cleanup_verified(before, dict(before)).status, PASS)
+
+        after = dict(before, payments=1, customers=4)
+        drifted = command._step_cleanup_verified(before, after)
+        self.assertEqual(drifted.status, FAIL)
+        self.assertIn("payments 0 -> 1", drifted.detail)
+        self.assertIn("customers 3 -> 4", drifted.detail)
+        # The drill's Step carries the detail in its message and the fix in the
+        # same string, so a failed step always says what to do.
+        self.assertIn("billing tables", drifted.detail)
+
+    def test_verify_cleanup_names_every_drifted_table(self):
+        from payments.management.commands.sandbox_payment_drill import Command
+
+        command = Command()
+        before = {"packages": 1, "payments": 0, "vouchers": 0, "customers": 0,
+                  "invoices": 0, "radacct": 0}
+        after = {"packages": 1, "payments": 1, "vouchers": 1, "customers": 1,
+                 "invoices": 1, "radacct": 1}
+        drifted = command._step_cleanup_verified(before, after)
+        for table in ("payments", "vouchers", "customers", "invoices", "radacct"):
+            self.assertIn(table, drifted.detail)
+
     def test_the_refusal_happens_before_anything_is_created(self):
         """A refusal that had already written rows would be a nasty surprise."""
         from django.db import connection
