@@ -419,11 +419,11 @@ jobs:
             || { echo "::error::the drill failed without refusing"; exit 1; }
           echo "the drill refused production"
 
-# Against sandbox credentials the drill walks the whole chain. It has no
-      # FreeRADIUS here, so those steps are expected to skip rather than fail.
+      # Against sandbox credentials the drill walks the whole chain. It has no
+      # FreeRADIUS here, so those steps skip rather than fail.
       #
-      # No --keep: the drill cleans up after itself, and that teardown is the
-      # point of the next step.
+      # MPESA_ENV=sandbox is repeated because the job default is production, set
+      # so the step above can prove the refusal is real rather than cosmetic.
       - name: The drill walks a sandbox payment end to end
         env:
           MPESA_ENV: sandbox
@@ -432,10 +432,14 @@ jobs:
 
       # Teardown is the part of a drill that silently stops working: run twice a
       # day on a live shop, a drill that stopped cleaning up would seed test
-      # packages, customers and payments into the billing tables. --verify-cleanup
-      # counts the tables before and after inside the command, so the assertion
-      # cannot pass because something reset between two separate steps.
+      # packages, customers and payments into the billing tables.
+      # --verify-cleanup counts the six tables the drill touches before and after
+      # inside the command, so the assertion cannot pass because something reset
+      # between two separate steps.
       - name: The drill leaves nothing behind
+        env:
+          MPESA_ENV: sandbox
+          MPESA_CALLBACK_BASE_URL: https://ci.example
         run: python manage.py sandbox_payment_drill --no-radius --verify-cleanup
   docker-build:
     name: Docker image builds
