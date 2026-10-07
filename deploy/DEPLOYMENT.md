@@ -711,6 +711,40 @@ curl -sS http://127.0.0.1:8000/readyz     # {"status": "ok"}
 curl -sS http://127.0.0.1:8000/healthz    # components: database, cache, celery
 ```
 
+### 7.1 Run the doctor
+
+Do this before the browser checks and before you take customers. It reads the
+running install rather than the files you meant to deploy, so it catches the
+mistake the manual checks cannot: **an edited `.env` that the running containers
+never re-read.**
+
+```bash
+docker compose exec web python manage.py doctor
+```
+
+One line per check, `PASS` / `WARN` / `FAIL`, a fix hint under anything that is
+not a pass, and a summary. It exits non-zero if anything failed, so it works as a
+gate in a script.
+
+Six sections: `config`, `services`, `network`, `security`, `backups`, `data`.
+Useful variations:
+
+```bash
+docker compose exec web python manage.py doctor --section config   # one section
+docker compose exec web python manage.py doctor --quiet             # problems only
+docker compose exec web python manage.py doctor --json | jq .summary
+docker compose exec web python manage.py doctor --send-test-alert   # Telegram
+```
+
+No secret value is ever printed: secrets are reported by name and length only.
+So the output is safe to paste into a ticket or a chat window.
+
+Expect failures on a fresh install that are not yet your problem - Telegram, the
+offsite backup remote, the certificate - because the doctor reports what a
+production shop needs, not what a test install has. Fix every `FAIL` and read
+every `WARN`. On a first run the network section skips itself: it cannot see the
+public internet from inside the container.
+
 Then, in a browser:
 
 - [ ] `https://PORTAL_DOMAIN/` loads the portal and shows **your** business name (Admin -> Business profile).
@@ -718,6 +752,30 @@ Then, in a browser:
 - [ ] Admin -> System health: beat and worker are both green.
 - [ ] A test package appears on the portal and the Buy button reaches the STK prompt.
 - [ ] `router-hotspot/login.html` opens on the router's login page.
+
+### 7.2 Walk one payment end to end
+
+The doctor reads configuration and services; this proves a *customer* can pay
+and get a working voucher, through the real code path on this install:
+
+```bash
+docker compose exec web python manage.py sandbox_payment_drill
+```
+
+It initiates a KES 1 sandbox payment, delivers the exact Safaricom callback
+payload to the real callback URL with the real secret, confirms the voucher was
+issued, confirms FreeRADIUS would find the rows to log it in, sends a real
+Accounting Start/Stop, and then deletes everything it created. A table of
+PASS/FAIL/SKIP steps, and a non-zero exit on any failure.
+
+It **refuses to run** if `MPESA_ENV=production`, so it cannot touch a live Till
+by accident.
+
+Use `--live` to call Safaricom's real sandbox instead of stubbing the STK push
+(needs sandbox credentials), `--no-radius` on a stack without FreeRADIUS, and
+`--keep` to leave the rows behind while you investigate. On a dev machine with no
+public domain yet, pass `--callback-base-url https://anything.invalid` so the
+callback path can still be exercised.
 
 ---
 
@@ -1142,6 +1200,8 @@ re-registering with Safaricom.
 - [ ] Callback path absent from Nginx/Cloudflare/gunicorn logs (the five greps in section 13 are all empty)
 - [ ] Cloudflare bot/WAF rule allows the callback [A]; Safaricom allowlist decision made and maintenance owner named [B]
 - [ ] `BACKUP_ENCRYPT=age` and `BACKUP_AGE_RECIPIENT` set; one manual `systemctl start hotspot-backup.service` shows an `.age` artifact in the journal
+- [ ] `docker compose exec web python manage.py doctor` reports **no FAIL**, and every `WARN` has been read and accepted
+- [ ] `docker compose exec web python manage.py sandbox_payment_drill` passes every step (sandbox credentials)
 - [ ] A restore drill has passed, and the offsite copy has been restored on a different machine
 - [ ] `age` private key in two places in two buildings
 - [ ] RADIUS accepts one login from the router (`/log print` on the MikroTik shows it)

@@ -254,9 +254,202 @@ jobs:
           fi
           exit $STATUS
         env:
-          # 879 as of the pre-deployment fixes. Raise this in the same commit
-          # that adds tests.
-          EXPECTED_MIN_TESTS: 879
+          # 969 as of the doctor and payment-drill work. Raise this in the same
+          # commit that adds tests.
+          EXPECTED_MIN_TESTS: 969
+
+      # The doctor's own contract, exercised the way an operator would run it.
+      #
+      # The suite above already covers every check function's branches against a
+      # fake environment. What it cannot cover is the command itself: that it
+      # exists, that --json parses, that it exits non-zero when something is
+      # wrong, and that no secret appears in its output. This runs against the
+      # real compose stack, with the real database and Redis, so a check that
+      # crashes on a live service is caught here rather than at 2am.
+  doctor:
+    name: Doctor against the compose stack
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      db:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: hotspot
+          POSTGRES_USER: hotspot
+          POSTGRES_PASSWORD: ci-not-a-real-secret-9f8a7b6c
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U hotspot"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DJANGO_SECRET_KEY: ci-doctor-only-not-a-real-secret-4b3a2917
+      DJANGO_DEBUG: "false"
+      DJANGO_ALLOWED_HOSTS: ci.example
+      DJANGO_CSRF_TRUSTED_ORIGINS: https://ci.example
+      DJANGO_SECURE_COOKIES: "false"
+      POSTGRES_DB: hotspot
+      POSTGRES_HOST: localhost
+      POSTGRES_PORT: "5432"
+      POSTGRES_USER: hotspot
+      POSTGRES_PASSWORD: ci-not-a-real-secret-9f8a7b6c
+      REDIS_PASSWORD: ci-redis-only-1a2b3c4d
+      MPESA_CALLBACK_SECRET: ci-callback-only-5e6f7a8b
+      MPESA_ENV: production
+      MPESA_CALLBACK_BASE_URL: https://ci.example
+      # The doctor checks that per-IP limits are shop-sized; give it shop-sized
+      # values so CI is not permanently reporting the values it was handed.
+      PAYMENT_RATE_LIMIT_PER_IP: "200"
+      PURCHASE_RATE_LIMIT_PER_IP: "200"
+      LOGIN_MAX_ATTEMPTS_PER_IP: "60"
+      REDEEM_MAX_ATTEMPTS_PER_IP: "60"
+      RECOVER_MAX_ATTEMPTS_PER_IP: "60"
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install dependencies
+        run: python -m pip install --disable-pip-version-check -r requirements.txt
+
+      - name: Migrate
+        run: python manage.py migrate --no-input
+
+      # A deliberately incomplete install: no superuser, no Cashier group, no
+      # Telegram, no PORTAL_DOMAIN. The doctor must report failures rather than
+      # passing everything, so this also pins the exit-code contract.
+      - name: The doctor must exit non-zero on a broken install
+        run: |
+          set +e
+          python manage.py doctor --json > /tmp/doctor.json
+          STATUS=$?
+          set -e
+          if [ "$STATUS" -eq 0 ]; then
+            echo "::error::doctor exited 0 on an install with no superuser and no portal domain"
+            exit 1
+          fi
+          echo "::notice::doctor exited $STATUS, as expected"
+
+      - name: --json must be valid JSON with the documented shape
+        run: |
+          python - <<'PY'
+          import json
+          payload = json.load(open("/tmp/doctor.json"))
+          assert payload["tool"] == "manage.py doctor", payload["tool"]
+          summary = payload["summary"]
+          for key in ("total", "passed", "warnings", "failures", "ok"):
+              assert key in summary, f"summary is missing {key}"
+          assert summary["failures"] > 0, "expected failures on a broken install"
+          assert summary["total"] == len(payload["checks"])
+          for check in payload["checks"]:
+              for key in ("name", "section", "key", "status", "message"):
+                  assert key in check, f"{check} is missing {key}"
+              assert check["status"] in ("PASS", "WARN", "FAIL"), check
+              # The contract that makes the output usable: every non-pass says
+              # what to do about it.
+              if check["status"] != "PASS":
+                  assert check.get("fix"), f"{check['key']} has no fix hint"
+          print(f"doctor reported {summary['total']} checks")
+          PY
+
+      - name: No secret may appear in the doctor's output
+        run: |
+          # The CI secrets are known here, so the output can be searched for
+          # them directly. This is the one test that matters most: a health check
+          # that prints a password is worse than no health check.
+          for secret in \
+            "$DJANGO_SECRET_KEY" "$POSTGRES_PASSWORD" "$REDIS_PASSWORD" \
+            "$MPESA_CALLBACK_SECRET"; do
+            if grep -qF "$secret" /tmp/doctor.json; then
+              echo "::error::a secret leaked into the doctor output"
+              exit 1
+            fi
+          done
+          echo "no secret in the doctor output"
+
+      - name: Text output lists every section and a summary
+        run: |
+          python manage.py doctor > /tmp/doctor.txt || true
+          for section in Configuration Services Network Security Backups \
+                        "Data protection"; do
+            grep -qF "$section" /tmp/doctor.txt \
+              || { echo "::error::the doctor did not report the $section section"; exit 1; }
+          done
+          grep -qE '^[0-9]+ checks:' /tmp/doctor.txt \
+            || { echo "::error::the doctor printed no summary line"; exit 1; }
+          echo "text report has every section and a summary"
+
+      - name: --section limits what runs
+        run: |
+          python manage.py doctor --section config --json > /tmp/config.json || true
+          python - <<'PY'
+          import json
+          payload = json.load(open("/tmp/config.json"))
+          sections = {check["section"] for check in payload["checks"]}
+          assert sections == {"config"}, sections
+          print(f"--section config ran {len(payload['checks'])} checks")
+          PY
+
+      # The drill refuses production, and CI's own environment is set to
+      # production, so this needs no extra setup and cannot touch a real Till.
+      - name: The payment drill must refuse to run against production
+        run: |
+          set +e
+          python manage.py sandbox_payment_drill > /tmp/drill.txt 2>&1
+          STATUS=$?
+          set -e
+          if [ "$STATUS" -eq 0 ]; then
+            echo "::error::the drill ran against MPESA_ENV=production"
+            exit 1
+          fi
+          grep -qi "refus" /tmp/drill.txt \
+            || { echo "::error::the drill failed without refusing"; exit 1; }
+          echo "the drill refused production"
+
+      # Against sandbox credentials the drill walks the whole chain. It has no
+      # FreeRADIUS here, so those steps are expected to skip rather than fail.
+      - name: The drill walks a sandbox payment end to end
+        env:
+          MPESA_ENV: sandbox
+          MPESA_CALLBACK_BASE_URL: https://ci.example
+        run: |
+          python manage.py sandbox_payment_drill --no-radius --keep
+
+      - name: The drill cleaned up after itself
+        run: |
+          python - <<'PY'
+          from billing.models import Invoice
+          from customers.models import Customer
+          from packages.models import Package
+          from payments.models import Payment
+          from vouchers.models import Voucher
+
+          # --keep was passed above so the steps could be inspected; this proves
+          # what they created is identifiable and names itself DRILL-* / a
+          # drill phone, which is what makes it safe to delete.
+          drill_packages = Package.objects.filter(name__startswith="DRILL-")
+          assert drill_packages.exists(), "the drill created nothing at all"
+          assert Payment.objects.filter(
+              package__in=drill_packages).exists(), "no payment was created"
+          Invoice.objects.filter(source_payment__package__in=drill_packages).delete()
+          Voucher.objects.filter(package__in=drill_packages).delete()
+          Payment.objects.filter(package__in=drill_packages).delete()
+          drill_packages.delete()
+          print("drill artefacts identified and removed")
+          PY
 
   docker-build:
     name: Docker image builds

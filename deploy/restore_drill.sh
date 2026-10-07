@@ -235,3 +235,16 @@ fi
 
 echo
 echo "PASS: $SOURCE restored into $SCRATCH cleanly, $PRESENT tables, $TOTAL rows across the money tables."
+
+# Record that a drill happened, so `manage.py doctor` can report how long it is
+# since one. The marker is what stops the backup check from permanently warning
+# about a restore nobody has ever attempted, and the age is what makes an
+# untested-for-a-year backup show up before it is needed.
+MARKER="$BACKUP_DIR/.restore-drill-ok"
+if printf '%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ) restored $SOURCE into $SCRATCH" \
+    > "$MARKER"; then
+    echo "Marked: $MARKER"
+else
+    echo "Note: could not write $MARKER (read-only BACKUP_DIR?), so the doctor" >&2
+    echo "cannot report the age of this drill. The restore itself succeeded." >&2
+fi
